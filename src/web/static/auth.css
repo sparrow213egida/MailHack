@@ -1,0 +1,8 @@
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+main { max-width: 25rem; margin: auto; }
+form, label { display: grid; gap: .5rem; }
+form { gap: 1rem; }
+input, button { font: inherit; padding: .4rem; }
+[role="alert"] { color: #922; }
+.password-row { display: flex; gap: .4rem; }
+.password-row input { flex: 1; min-width: 0; }

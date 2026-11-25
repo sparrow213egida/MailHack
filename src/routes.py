@@ -3,11 +3,6 @@ from flask import Blueprint, Response
 api = Blueprint("postal", __name__)
 
 
-@api.route("/login", methods=["GET", "POST"])
-def login() -> Response:
-    raise NotImplementedError
-
-
 @api.route("/profile", methods=["GET", "PATCH"])
 def profile() -> Response:
     raise NotImplementedError

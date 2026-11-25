@@ -1,6 +1,8 @@
 services:
   web:
     build: .
+    environment:
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-0}"
     ports:
       - "8000:8000"
     volumes:
