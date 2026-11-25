@@ -1,0 +1,15 @@
+.git
+.idea
+**/*.iml
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.env
+.env.*
+**/instance
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
