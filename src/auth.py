@@ -38,7 +38,7 @@ def load_identity():
         return
     if request.blueprint == "auth":
         request.max_content_length = 32 * 1024
-    if request.blueprint == "postal" and request.method == "POST":
+    if request.blueprint == "postal" and request.method in {"POST", "PATCH"}:
         # Check membership and update under the same transaction.
         get_db().execute("BEGIN IMMEDIATE")
     token = request.cookies.get(COOKIE, "")

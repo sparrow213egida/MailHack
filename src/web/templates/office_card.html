@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
+<h1>Отделение № {{ office_id }}</h1>
+<p>{{ region }}</p>
+{% if can_edit %}
+<h2>{{ "Редактировать карточку" if card else "Заполнить карточку" }}</h2>
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<label>Адрес <input name="address" maxlength="300" required value="{{ card.address if card else '' }}"></label>
+<label>Тип отделения <input name="office_type" maxlength="100" required value="{{ card.office_type if card else '' }}"></label>
+<label>Площадь, м² <input name="area_m2" type="number" min="0.01" max="1000000" step="any" required value="{{ card.area_m2 if card else '' }}"></label>
+<label>Количество этажей <input name="floors" type="number" min="1" max="300" required value="{{ card.floors if card else '' }}"></label>
+<label>Режим работы <textarea name="opening_hours" maxlength="2000" required>{{ card.opening_hours if card else '' }}</textarea></label>
+<label>Ответственные <textarea name="responsible" maxlength="4000" placeholder="Должность — ФИО, по одному на строку">{{ card.responsible if card else '' }}</textarea></label>
+<label>Добавить фото <input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+<small>До 4 МиБ на файл. Можно добавить до 10 фото, по одному за сохранение.</small>
+{% for photo in photos %}
+<figure>
+<img class="office-photo" src="{{ url_for('postal.office_photo', office_id=office_id, photo_id=photo.id) }}" alt="Фото отделения {{ loop.index }}">
+<label><span><input type="checkbox" name="remove_photo" value="{{ photo.id }}"> Удалить фото</span></label>
+</figure>
+{% endfor %}
+<button>Сохранить карточку</button>
+</form>
+{% elif card %}
+<dl>
+<dt>Адрес</dt><dd>{{ card.address }}</dd>
+<dt>Тип</dt><dd>{{ card.office_type }}</dd>
+<dt>Площадь</dt><dd>{{ card.area_m2 }} м²</dd>
+<dt>Этажей</dt><dd>{{ card.floors }}</dd>
+<dt>Режим работы</dt><dd class="line-breaks">{{ card.opening_hours }}</dd>
+<dt>Ответственные</dt><dd class="line-breaks">{{ card.responsible or 'Не указаны' }}</dd>
+</dl>
+{% for photo in photos %}
+<img class="office-photo" src="{{ url_for('postal.office_photo', office_id=office_id, photo_id=photo.id) }}" alt="Фото отделения {{ loop.index }}">
+{% endfor %}
+{% else %}
+<p>Карточка пока не заполнена.</p>
+{% endif %}
+{% endblock %}

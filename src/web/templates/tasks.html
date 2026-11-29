@@ -4,26 +4,24 @@
 <h1>Задачи отделения № {{ office }}</h1>
 {% if can_create %}
 <h2>Поставить задачу</h2>
-{% if people %}
 <form method="post">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <label>Описание <textarea name="description" required maxlength="2000"></textarea></label>
-<label>Исполнитель <select name="assignee">{% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}</select></label>
+<label>Исполнитель <select name="assignee"><option value="">Без исполнителя</option>{% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}</select></label>
 <button>Создать задачу</button>
 </form>
-{% else %}<p>Для назначения задачи нужен пользователь с ролью в этом отделении.</p>{% endif %}
 {% endif %}
 <h2>Журнал</h2>
 {% for task in tasks %}
 <article>
 <p><strong>№ {{ task.id }}</strong> {{ task.description }}</p>
-<p>Назначено: {{ task.assigned_name }}</p>
+<p>Назначено: {{ task.assigned_name or 'Без исполнителя' }}</p>
 {% if task.completed_by is not none %}
 <p>Выполнил: {{ task.completed_name }}</p>
 {% else %}
 <form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id) }}">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
-{% if task.assignee != g.identity.user_id %}
+{% if task.assignee is not none and task.assignee != g.identity.user_id %}
 <label><span><input type="checkbox" required name="confirm_other" value="yes"> Это чужая задача. Подтверждаю, что выполнил её лично.</span></label>
 {% endif %}
 <button>Отметить выполненной</button>
