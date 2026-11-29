@@ -1,6 +1,7 @@
 body { font-family: system-ui, sans-serif; margin: 2rem; }
 main { max-width: 25rem; margin: auto; }
 form, label { display: grid; gap: .5rem; }
+label[hidden] { display: none; }
 form { gap: 1rem; }
 input, button { font: inherit; padding: .4rem; }
 [role="alert"] { color: #922; }

@@ -1,4 +1,3 @@
-import hashlib
 import hmac
 import secrets
 import time
@@ -10,11 +9,11 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from access import COOKIE, dashboard_scope, session_identity, token_digest
 from database import connect
 
 
 auth = Blueprint("auth", __name__)
-COOKIE = "mailhack_session"
 REGISTRATION_NOTICE = "mailhack_registered"
 SESSION_SECONDS = 60 * 60
 DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
@@ -33,25 +32,17 @@ def close_db(_error):
         connection.close()
 
 
-def token_digest(token: str) -> bytes:
-    return hashlib.sha256(token.encode()).digest()
-
-
 @auth.before_app_request
 def load_identity():
     if request.blueprint not in {"auth", "postal"}:
         return
     if request.blueprint == "auth":
         request.max_content_length = 32 * 1024
+    if request.blueprint == "postal" and request.method == "POST":
+        # Check membership and update under the same transaction.
+        get_db().execute("BEGIN IMMEDIATE")
     token = request.cookies.get(COOKIE, "")
-    g.identity = None
-    if token:
-        g.identity = get_db().execute(
-            """SELECT s.digest, s.csrf, u.username FROM auth_sessions AS s
-               LEFT JOIN users AS u ON u.id = s.user_id
-               WHERE s.digest = ? AND s.expires > ?""",
-            (token_digest(token), int(time.time())),
-        ).fetchone()
+    g.identity = session_identity(get_db(), token)
     if request.blueprint == "postal" and not signed_in():
         return redirect(url_for("auth.login"))
 
@@ -163,7 +154,7 @@ def register():
 @auth.route("/login", methods=["GET", "POST"])
 def login():
     if signed_in():
-        return render_template("signed_in.html", username=g.identity["username"], csrf=g.identity["csrf"])
+        return redirect(url_for("postal.choose_office"))
     if request.method == "GET":
         response = make_response(form_page(False))
         if REGISTRATION_NOTICE in request.cookies:
@@ -181,7 +172,23 @@ def login():
     if not valid or row is None:
         return form_page(False, "Неверный логин или пароль.", 401)
     start_session(row["id"])
-    return redirect(url_for("auth.login"), code=303)
+    return redirect(url_for("auth.after_login"), code=303)
+
+
+@auth.get("/after-login")
+def after_login():
+    if not signed_in():
+        return redirect(url_for("auth.login"))
+    if dashboard_scope(g.identity):
+        return redirect(url_for("postal.network_dashboard"))
+    return redirect(url_for("postal.choose_office"))
+
+
+@auth.get("/internal/dashboard-access")
+def dashboard_access():
+    if not signed_in():
+        return "", 401
+    return ("", 204) if dashboard_scope(g.identity) else ("", 403)
 
 
 @auth.post("/logout")
