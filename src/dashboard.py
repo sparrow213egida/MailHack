@@ -1,5 +1,6 @@
 import os
-from pathlib import Path
+import sqlite3
+from contextlib import closing
 
 import numpy as np
 import pandas as pd
@@ -8,16 +9,46 @@ import streamlit as st
 from sklearn.linear_model import LinearRegression
 from sqlalchemy import create_engine
 
+from access import COOKIE, dashboard_scope, session_identity
+from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
+
 st.set_page_config(
     page_title="Энергоэффективность ОПС",
     page_icon="📊",
     layout="wide",
 )
 
+def current_scope():
+    token = st.context.cookies.get(COOKIE)
+    if not token:
+        return None
+    try:
+        uri = DEFAULT_DATABASE_PATH.as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            return dashboard_scope(session_identity(connection, token))
+    except sqlite3.Error:
+        return None
+
+
+scope = current_scope()
+if scope is None:
+    st.warning("Для просмотра статистики требуется вход и назначенная роль.")
+    st.stop()
+
+
+@st.fragment(run_every="15s")
+def check_access():
+    if current_scope() != scope:
+        st.rerun()
+
+
+check_access()
+st.sidebar.markdown("[Личный кабинет и задачи](/)")
 st.title("📊 Энергоэффективность отделений почтовой связи")
 st.caption("Мониторинг ресурсов, временная проверка прогнозов и выявление перерасхода")
 
-DATA_FILE = Path(__file__).resolve().parent / "post_offices_synt_month.csv"
+DATA_FILE = DEFAULT_METRICS_CSV
 DATABASE_URL = os.getenv("DATABASE_URL")
 MIN_TRAIN_MONTHS = 6
 DATA_TTL_SECONDS = 3600
@@ -158,7 +189,7 @@ def prepare_dataframe(raw_dataframe):
 
 
 @st.cache_data(ttl=DATA_TTL_SECONDS, show_spinner="Загружаем данные...")
-def load_data(csv_path, file_mtime, database_url):
+def load_data(csv_path, file_mtime, database_url, data_scope, requested_office=None):
     if database_url:
         engine = create_engine(database_url, pool_pre_ping=True)
         try:
@@ -167,7 +198,21 @@ def load_data(csv_path, file_mtime, database_url):
         finally:
             engine.dispose()
     else:
-        raw_dataframe = pd.read_csv(csv_path)
+        raw_dataframe = pd.read_csv(csv_path, dtype={"id": str})
+    scope_type, value = data_scope
+    if scope_type == "region":
+        if "Регион" not in raw_dataframe:
+            raise ValueError("В источнике отсутствует регион.")
+        raw_dataframe = raw_dataframe[raw_dataframe["Регион"].astype("string").str.strip().eq(value)]
+    elif scope_type == "office":
+        raw_dataframe = raw_dataframe[raw_dataframe["id"].astype("string").str.strip().eq(value)]
+    elif scope_type != "all":
+        raise ValueError("Нет доступа к статистике.")
+    if requested_office is not None:
+        office_ids = raw_dataframe["id"].astype("string").str.strip()
+        raw_dataframe = raw_dataframe[office_ids.eq(requested_office)]
+    if raw_dataframe.empty:
+        return raw_dataframe, {}
     return prepare_dataframe(raw_dataframe)
 
 
@@ -358,19 +403,28 @@ def format_number(value):
 
 
 if not DATABASE_URL and not DATA_FILE.exists():
-    st.error(f"Файл {DATA_FILE.name} не найден. Положите CSV рядом с app.py или задайте DATABASE_URL.")
+    st.error(f"Файл {DATA_FILE.name} не найден. Положите CSV рядом с dashboard.py или задайте DATABASE_URL.")
     st.stop()
 
+requested_office = st.query_params.get("office")
 try:
     file_mtime = DATA_FILE.stat().st_mtime if DATA_FILE.exists() else 0.0
-    dataframe, resources = load_data(str(DATA_FILE), file_mtime, DATABASE_URL)
-except Exception as error:
-    st.error(f"Ошибка загрузки данных: {error}")
+    dataframe, resources = load_data(str(DATA_FILE), file_mtime, DATABASE_URL, scope, requested_office)
+except Exception:
+    st.error("Не удалось загрузить показатели. Проверьте источник данных и обязательные колонки.")
     st.stop()
 
 if dataframe.empty:
-    st.warning("Нет данных для анализа.")
+    if requested_office is None:
+        st.warning("Нет данных для анализа.")
+    else:
+        st.warning("Отделение недоступно или по нему нет данных.")
+        st.markdown("[Открыть доступную статистику](/analytics/)")
     st.stop()
+
+if requested_office is not None:
+    st.caption(f"Отделение № {requested_office}")
+    st.markdown("[Открыть доступную статистику](/analytics/)")
 
 with st.sidebar:
     st.header("Параметры анализа")
@@ -401,12 +455,13 @@ with st.sidebar:
         & dataframe["Открытые и закрытые"].isin(selected_statuses)
     ]
     available_ids = sorted(available_base["id"].dropna().unique().tolist())
-    selected_ids = st.multiselect(
-        "Конкретные отделения",
-        options=available_ids,
-        default=[],
-        placeholder="Все отделения по выбранным фильтрам",
-    )
+    selected_ids = []
+    if requested_office is None:
+        selected_ids = st.multiselect(
+            "Конкретные отделения",
+            options=available_ids,
+            placeholder="Все отделения по выбранным фильтрам",
+        )
 
     months = pd.DatetimeIndex(sorted(dataframe["Месяц"].dropna().unique()))
     date_range = st.date_input(

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set heading = "Регистрация" if registering else "Вход" %}
+{% block title %}{{ heading }} · MailHack{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+{% if registered %}
+<dialog open aria-labelledby="registration-title">
+  <h2 id="registration-title">Аккаунт создан</h2>
+  <p>Теперь можно войти с вашим логином и паролем.</p>
+  <form method="dialog"><button autofocus>Понятно</button></form>
+</dialog>
+{% endif %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Логин <input name="username" autocomplete="username" maxlength="64" required></label>
+  <label for="password">Пароль</label>
+  <div class="password-row">
+    <input type="password" id="password" name="password" maxlength="256" required
+      {% if registering %}minlength="12" pattern="(?=.*\p{L})(?=.*\p{Nd})(?=.*[\p{P}\p{S}]).*" aria-describedby="password-help" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}>
+    <button type="button" id="toggle-password" hidden aria-label="Показать пароль" aria-controls="password" aria-pressed="false" title="Показать пароль">👁</button>
+  </div>
+  {% if registering %}<small id="password-help">От 12 до 256 символов. Включите хотя бы одну букву, цифру и спецсимвол, например ! или #.</small>{% endif %}
+  <button>{{ "Зарегистрироваться" if registering else "Войти" }}</button>
+</form>
+<script src="{{ url_for('static', filename='password.js') }}" defer></script>
+<p><a href="{{ url_for('auth.login' if registering else 'auth.register') }}">{{ "Перейти ко входу" if registering else "Создать аккаунт" }}</a></p>
+{% endblock %}

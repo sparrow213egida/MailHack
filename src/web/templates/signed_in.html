@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Личный кабинет</h1>
+<p>{{ actor.username }}{% if actor.role is not none %} · {{ roles[actor.role] }}{% endif %}</p>
+{% if actor.role is none %}
+<p>Доступ пока не назначен.</p>
+<p>Для роли регионального менеджера сообщите свой логин администратору. Эту роль назначает только администратор.</p>
+<p>За ролью руководителя обратитесь к региональному менеджеру или администратору. За ролью сотрудника или службы эксплуатации можно обратиться и к руководителю отделения.</p>
+{% endif %}
+{% if can_view %}<p><a href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
+{% if offices %}
+<details><summary>Отделения ({{ offices|length }})</summary>
+<ul>{% for item in offices %}<li>{{ item.region }} · № {{ item.office }} —
+<a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
+{% if can_view %} · <a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
+</li>{% endfor %}</ul></details>
+{% endif %}
+{% if actor.role == 4 %}
+<h2>Добавить отделение</h2>
+<form method="post" action="{{ url_for('postal.add_office') }}">
+<input type="hidden" name="csrf" value="{{ actor.csrf }}">
+<label>ID отделения из данных <input name="office" required maxlength="64"></label>
+<label>Регион из данных <input name="region" required maxlength="128"></label>
+<button>Добавить отделение</button>
+</form>
+{% endif %}
+{% if delegates %}
+<h2>Права пользователей</h2>
+<form method="post" action="{{ url_for('postal.manage_access') }}">
+<input type="hidden" name="csrf" value="{{ actor.csrf }}">
+<label>Логин <input name="username" required maxlength="64"></label>
+<label>Роль <select name="role" id="role-select">{% for role in delegates %}<option value="{{ role.value }}">{{ roles[role] }}</option>{% endfor %}<option value="revoke">Снять доступ</option></select></label>
+{% if not offices %}<p>В вашей зоне доступа пока нет отделений. Справочник заполняется из CSV при запуске приложения.</p>{% endif %}
+<label id="office-field">Отделение
+<select name="office">
+<option value="">Выберите отделение</option>
+{% for region, items in offices|groupby('region') %}
+<optgroup label="{{ region }}">
+{% for item in items %}<option value="{{ item.office }}">{{ item.office }}</option>{% endfor %}
+</optgroup>
+{% endfor %}
+</select></label>
+{% if actor.role == 4 %}
+<label id="region-field">Регион
+<select name="region">
+<option value="">Выберите регион</option>
+{% for name in offices|map(attribute='region')|unique %}<option>{{ name }}</option>{% endfor %}
+</select></label>
+{% endif %}
+<script src="{{ url_for('static', filename='access-form.js') }}" defer></script>
+<button>Сохранить права</button>
+</form>
+{% endif %}
+<hr>
+<form method="post" action="{{ url_for('auth.logout') }}">
+<input type="hidden" name="csrf" value="{{ actor.csrf }}">
+<button>Выйти</button>
+</form>
+{% endblock %}
