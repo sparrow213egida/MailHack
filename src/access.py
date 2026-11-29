@@ -21,7 +21,7 @@ def token_digest(token: str) -> bytes:
 def session_identity(conn, token):
     if not token:
         return None
-    return conn.execute(
+    identity = conn.execute(
         """SELECT s.digest, s.csrf, u.id AS user_id, u.username,
                   a.role, a.office, COALESCE(o.region, a.region) AS region
            FROM auth_sessions s LEFT JOIN users u ON u.id = s.user_id
@@ -30,6 +30,20 @@ def session_identity(conn, token):
            WHERE s.digest = ? AND s.expires > ?""",
         (token_digest(token), int(time.time())),
     ).fetchone()
+    if identity is None:
+        return None
+    user = dict(identity)
+    user["facility_offices"] = (
+        facility_offices(conn, user["user_id"])
+        if user["role"] == AccessLevel.FACILITIES_SERVICE else ()
+    )
+    return user
+
+
+def facility_offices(conn, user_id):
+    return tuple(row[0] for row in conn.execute(
+        "SELECT office FROM facility_offices WHERE user_id = ? ORDER BY office", (user_id,),
+    ))
 
 
 def dashboard_scope(identity):
@@ -40,6 +54,8 @@ def dashboard_scope(identity):
         return ("all", "")
     if role == AccessLevel.REGIONAL_MANAGER and identity["region"]:
         return ("region", identity["region"])
-    if role in (AccessLevel.MANAGER, AccessLevel.FACILITIES_SERVICE) and identity["office"]:
+    if role == AccessLevel.FACILITIES_SERVICE and identity["facility_offices"]:
+        return ("offices", identity["facility_offices"])
+    if role == AccessLevel.MANAGER and identity["office"]:
         return ("office", identity["office"])
     return None

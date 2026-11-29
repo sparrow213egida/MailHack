@@ -9,11 +9,23 @@
 {% endif %}
 {% if can_view %}<p><a href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
 {% if offices %}
-<details><summary>Отделения ({{ offices|length }})</summary>
-<ul>{% for item in offices %}<li>{{ item.region }} · № {{ item.office }} —
+<details {% if region or office_type %}open{% endif %}><summary>Отделения ({{ matching_offices|length }})</summary>
+<form method="get" action="{{ url_for('postal.choose_office') }}">
+<label>Регион <select name="region">
+<option value="">Все регионы</option>
+{% for value in regions %}<option {% if value == region %}selected{% endif %}>{{ value }}</option>{% endfor %}
+</select></label>
+<label>Тип отделения <select name="type">
+<option value="">Все типы</option>
+{% for value in office_types %}<option {% if value == office_type %}selected{% endif %}>{{ value }}</option>{% endfor %}
+</select></label>
+<button>Применить фильтры</button>
+</form>
+<ul>{% for item in matching_offices %}<li>{{ item.region }} · № {{ item.office }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.office_type %} · {{ item.office_type }}{% endif %} —
+<a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a> ·
 <a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
 {% if can_view %} · <a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
-</li>{% endfor %}</ul></details>
+</li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>
 {% endif %}
 {% if actor.role == 4 %}
 <h2>Добавить отделение</h2>
@@ -31,8 +43,8 @@
 <label>Логин <input name="username" required maxlength="64"></label>
 <label>Роль <select name="role" id="role-select">{% for role in delegates %}<option value="{{ role.value }}">{{ roles[role] }}</option>{% endfor %}<option value="revoke">Снять доступ</option></select></label>
 {% if not offices %}<p>В вашей зоне доступа пока нет отделений. Справочник заполняется из CSV при запуске приложения.</p>{% endif %}
-<label id="office-field">Отделение
-<select name="office">
+<label id="office-field"><span id="office-label">Отделение</span>
+<select name="office" id="office-select">
 <option value="">Выберите отделение</option>
 {% for region, items in offices|groupby('region') %}
 <optgroup label="{{ region }}">
@@ -40,6 +52,7 @@
 </optgroup>
 {% endfor %}
 </select></label>
+<small id="facility-help" hidden>Выберите одно или несколько отделений. Чтобы выбрать несколько на компьютере, удерживайте Ctrl или ⌘. Новые привязки добавятся к уже назначенным.</small>
 {% if actor.role == 4 %}
 <label id="region-field">Регион
 <select name="region">

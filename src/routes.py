@@ -2,6 +2,7 @@ from urllib.parse import urlencode
 
 from flask import Blueprint, Response, abort, g, redirect, request
 
+import office_cards
 import permissions
 from access import dashboard_scope
 from models import AccessLevel
@@ -38,12 +39,8 @@ def office_dashboard(office_id: str) -> Response:
     return redirect("/analytics/?" + urlencode({"office": office_id}))
 
 
-@api.route("/offices/<office_id>", methods=["GET", "PATCH"])
-def office_card(office_id: str) -> Response:
-    permissions.require_office(office_id)
-    if request.method == "PATCH" and g.identity["role"] != AccessLevel.ADMINISTRATOR:
-        abort(403)
-    raise NotImplementedError
+api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, methods=["GET", "POST", "PATCH"])
+api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
 
 
 @api.route("/offices/<office_id>/usage", methods=["GET", "POST"])

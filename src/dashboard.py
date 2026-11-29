@@ -206,6 +206,8 @@ def load_data(csv_path, file_mtime, database_url, data_scope, requested_office=N
         raw_dataframe = raw_dataframe[raw_dataframe["Регион"].astype("string").str.strip().eq(value)]
     elif scope_type == "office":
         raw_dataframe = raw_dataframe[raw_dataframe["id"].astype("string").str.strip().eq(value)]
+    elif scope_type == "offices":
+        raw_dataframe = raw_dataframe[raw_dataframe["id"].astype("string").str.strip().isin(value)]
     elif scope_type != "all":
         raise ValueError("Нет доступа к статистике.")
     if requested_office is not None:

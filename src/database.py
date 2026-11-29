@@ -17,9 +17,19 @@ def connect(database_path: Path) -> sqlite3.Connection:
     return conn
 
 
+TASKS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS tasks (
+        id INTEGER PRIMARY KEY, office TEXT NOT NULL REFERENCES access_offices(office),
+        description TEXT NOT NULL, assignee INTEGER REFERENCES users(id),
+        created_by INTEGER NOT NULL REFERENCES users(id), completed_by INTEGER REFERENCES users(id)
+    )
+"""
+TASKS_INDEX = "CREATE INDEX IF NOT EXISTS tasks_office ON tasks(office, assignee)"
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     with conn:
-        conn.executescript("""
+        conn.executescript(f"""
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY,
@@ -34,12 +44,28 @@ def init_db(conn: sqlite3.Connection) -> None:
                 role INTEGER NOT NULL CHECK(role BETWEEN 0 AND 4),
                 office TEXT REFERENCES access_offices(office), region TEXT
             );
-            CREATE TABLE IF NOT EXISTS tasks (
-                id INTEGER PRIMARY KEY, office TEXT NOT NULL REFERENCES access_offices(office),
-                description TEXT NOT NULL, assignee INTEGER NOT NULL REFERENCES users(id),
-                created_by INTEGER NOT NULL REFERENCES users(id), completed_by INTEGER REFERENCES users(id)
+            CREATE TABLE IF NOT EXISTS facility_offices (
+                user_id INTEGER NOT NULL REFERENCES access_grants(user_id) ON DELETE CASCADE,
+                office TEXT NOT NULL REFERENCES access_offices(office),
+                PRIMARY KEY(user_id, office)
             );
-            CREATE INDEX IF NOT EXISTS tasks_office ON tasks(office, assignee);
+            CREATE TABLE IF NOT EXISTS office_cards (
+                office TEXT PRIMARY KEY REFERENCES access_offices(office),
+                address TEXT NOT NULL,
+                office_type TEXT NOT NULL,
+                area_m2 REAL NOT NULL CHECK(area_m2 > 0),
+                floors INTEGER NOT NULL CHECK(floors > 0),
+                opening_hours TEXT NOT NULL,
+                responsible TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS office_photos (
+                id INTEGER PRIMARY KEY,
+                office TEXT NOT NULL REFERENCES office_cards(office) ON DELETE CASCADE,
+                content BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS office_photos_office ON office_photos(office);
+            {TASKS_SCHEMA};
+            {TASKS_INDEX};
             CREATE TABLE IF NOT EXISTS auth_sessions (
                 digest BLOB PRIMARY KEY,
                 csrf TEXT NOT NULL,
@@ -55,10 +81,31 @@ def init_db(conn: sqlite3.Connection) -> None:
                 PRIMARY KEY (bucket, address, action)
             );
         """)
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             # Existing sessions stored an absolute deadline eight hours after issue.
             conn.execute("UPDATE auth_sessions SET expires = expires - ?", (7 * 60 * 60,))
-            conn.execute("PRAGMA user_version = 1")
+        if version < 2:
+            conn.execute("""INSERT OR IGNORE INTO facility_offices(user_id, office)
+                            SELECT user_id, office FROM access_grants WHERE role = 2 AND office IS NOT NULL""")
+            conn.execute("UPDATE access_grants SET office = NULL WHERE role = 2")
+        if version < 3:
+            migrate_task_assignee(conn)
+            conn.execute("PRAGMA user_version = 3")
+
+
+def migrate_task_assignee(conn: sqlite3.Connection) -> None:
+    for column in conn.execute("PRAGMA table_info(tasks)"):
+        if column["name"] == "assignee" and not column["notnull"]:
+            return
+
+    conn.execute("ALTER TABLE tasks RENAME TO tasks_before_v3")
+    conn.execute(TASKS_SCHEMA)
+    conn.execute("""INSERT INTO tasks(id, office, description, assignee, created_by, completed_by)
+                    SELECT id, office, description, assignee, created_by, completed_by
+                    FROM tasks_before_v3""")
+    conn.execute("DROP TABLE tasks_before_v3")
+    conn.execute(TASKS_INDEX)
 
 
 def import_office_catalog(conn: sqlite3.Connection, path: Path) -> None:

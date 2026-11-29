@@ -1,0 +1,89 @@
+from io import BytesIO
+from math import isfinite
+
+from flask import Response, abort, g, redirect, render_template, request, url_for
+from PIL import Image, ImageOps
+
+from auth import get_db, validate_csrf
+from models import AccessLevel
+from permissions import require_office
+
+
+MAX_PHOTO_BYTES = 4 * 1024 * 1024
+MAX_PHOTOS = 10
+
+
+def normalize_photo(upload):
+    content = upload.read(MAX_PHOTO_BYTES + 1)
+    if len(content) > MAX_PHOTO_BYTES:
+        abort(413, "Фото должно занимать не более 4 МиБ.")
+    try:
+        with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as image:
+            if image.width * image.height > 16_000_000:
+                abort(400, "Размер фото не должен превышать 16 мегапикселей.")
+            photo = ImageOps.exif_transpose(image).convert("RGB")
+            photo.thumbnail((1600, 1600))
+            buffer = BytesIO()
+            photo.save(buffer, format="JPEG", quality=85)
+            return buffer.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        abort(400, "Загрузите корректное фото в формате JPEG, PNG или WebP.")
+
+
+def office_card(office_id: str):
+    require_office(office_id)
+    conn = get_db()
+    can_edit = g.identity["role"] in (AccessLevel.MANAGER, AccessLevel.ADMINISTRATOR)
+    if request.method != "GET":
+        if not can_edit:
+            abort(403)
+        request.max_content_length = MAX_PHOTO_BYTES + 128 * 1024
+        validate_csrf()
+        address = request.form.get("address", "").strip()
+        office_type = request.form.get("office_type", "").strip()
+        area = request.form.get("area_m2", type=float)
+        floors = request.form.get("floors", type=int)
+        hours = request.form.get("opening_hours", "").strip()
+        responsible = request.form.get("responsible", "").strip()
+        if not (1 <= len(address) <= 300 and 1 <= len(office_type) <= 100
+                and area is not None and isfinite(area) and 0 < area <= 1_000_000
+                and floors is not None and 1 <= floors <= 300
+                and 1 <= len(hours) <= 2000 and len(responsible) <= 4000):
+            abort(400, "Проверьте адрес, тип, площадь, этажность и режим работы.")
+        removal_ids = request.form.getlist("remove_photo", type=int)
+        upload = request.files.get("photo")
+        photo = normalize_photo(upload) if upload and upload.filename else None
+        with conn:
+            conn.execute(
+                """INSERT INTO office_cards VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(office) DO UPDATE SET address=excluded.address,
+                   office_type=excluded.office_type, area_m2=excluded.area_m2,
+                   floors=excluded.floors, opening_hours=excluded.opening_hours,
+                   responsible=excluded.responsible""",
+                (office_id, address, office_type, area, floors, hours, responsible),
+            )
+            conn.executemany("DELETE FROM office_photos WHERE office=? AND id=?",
+                             ((office_id, photo_id) for photo_id in removal_ids))
+            if photo is not None:
+                count = conn.execute("SELECT COUNT(*) FROM office_photos WHERE office=?",
+                                     (office_id,)).fetchone()[0]
+                if count >= MAX_PHOTOS:
+                    abort(400, "На карточке может быть до 10 фото.")
+                conn.execute("INSERT INTO office_photos(office, content) VALUES (?, ?)", (office_id, photo))
+        return redirect(url_for("postal.office_card", office_id=office_id), code=303)
+
+    office = conn.execute("SELECT region FROM access_offices WHERE office=?", (office_id,)).fetchone()
+    card = conn.execute("SELECT * FROM office_cards WHERE office=?", (office_id,)).fetchone()
+    photos = conn.execute("SELECT id FROM office_photos WHERE office=? ORDER BY id", (office_id,)).fetchall()
+    return render_template("office_card.html", office_id=office_id, region=office["region"],
+                           card=card, can_edit=can_edit, photos=photos)
+
+
+def office_photo(office_id: str, photo_id: int):
+    require_office(office_id)
+    row = get_db().execute("SELECT content FROM office_photos WHERE office=? AND id=?",
+                           (office_id, photo_id)).fetchone()
+    if row is None:
+        abort(404)
+    return Response(row["content"], mimetype="image/jpeg",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
