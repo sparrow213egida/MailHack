@@ -174,30 +174,20 @@ def load_data(csv_path, file_mtime, database_url):
 def build_feature_matrix(dataframe, usage_column):
     ordered = dataframe.sort_values(["id", "Месяц"]).copy()
     grouped_usage = ordered.groupby("id", sort=False)[usage_column]
+    visitors = ordered.groupby("id", sort=False)["Кол-во посетителей"]
+
     features = pd.DataFrame(index=ordered.index)
-
     features["Площадь участка"] = ordered["Площадь участка"]
-    features["Кол-во посетителей"] = ordered["Кол-во посетителей"]
 
-    for lag in [1, 2, 3, 6, 12]:
+    for lag in range(1, 7):
         features[f"Лаг {lag}"] = grouped_usage.shift(lag)
 
-    features["Среднее за 3 предыдущих месяца"] = grouped_usage.transform(
-        lambda values: values.shift(1).rolling(3, min_periods=1).mean()
-    )
-    features["Среднее за 6 предыдущих месяцев"] = grouped_usage.transform(
-        lambda values: values.shift(1).rolling(6, min_periods=1).mean()
-    )
-
-    visitors = ordered.groupby("id", sort=False)["Кол-во посетителей"]
-    features["Посетители за прошлый месяц"] = visitors.shift(1)
+    for lag in [1, 2, 3]:
+        features[f"Посетители лаг {lag}"] = visitors.shift(lag)
 
     month_number = ordered["Месяц"].dt.month.astype(float)
     features["Месяц sin"] = np.sin(2 * np.pi * month_number / 12)
     features["Месяц cos"] = np.cos(2 * np.pi * month_number / 12)
-    features["Временной тренд"] = (
-        ordered["Месяц"].dt.year * 12 + ordered["Месяц"].dt.month
-    ).astype(float)
 
     categorical = ordered[
         ["Регион", "Городское или сельское", "Открытые и закрытые"]
@@ -206,6 +196,7 @@ def build_feature_matrix(dataframe, usage_column):
         categorical,
         columns=categorical.columns.tolist(),
         dtype=float,
+        drop_first=True,
     )
     features = pd.concat([features, encoded], axis=1)
     features = features.replace([np.inf, -np.inf], np.nan)
@@ -217,7 +208,17 @@ def fit_and_predict_month(features, target, train_indices, test_indices):
     x_test = features.loc[test_indices].copy()
     y_train = target.loc[train_indices].astype(float)
 
-    medians = x_train.median(axis=0, numeric_only=True).fillna(0)
+    medians = x_train.median(axis=0, numeric_only=True)
+    useful = medians.notna() & x_train.notna().any(axis=0)
+    constant = x_train.nunique(dropna=True) <= 1
+    keep = useful & ~constant
+    if keep.any():
+        x_train = x_train.loc[:, keep]
+        x_test = x_test.loc[:, keep]
+        medians = medians[keep]
+    else:
+        medians = pd.Series(dtype=float)
+
     x_train = x_train.fillna(medians).fillna(0)
     x_test = x_test.fillna(medians).fillna(0)
 
@@ -250,9 +251,10 @@ def calculate_walk_forward_predictions(panel, resources, min_train_months):
             train_indices = result.index[train_mask]
             test_indices = result.index[test_mask]
 
-            if len(train_indices) < 10 or len(test_indices) == 0:
+            if len(test_indices) == 0:
                 continue
-            if result.loc[train_indices, "Месяц"].nunique() < min_train_months:
+            train_months = result.loc[train_indices, "Месяц"].nunique()
+            if train_months < min_train_months or len(train_indices) < max(10, train_months):
                 continue
 
             try:
