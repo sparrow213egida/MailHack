@@ -1,16 +1,22 @@
 {% extends "base.html" %}
 {% block content %}
-<p><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
+<p class="eyebrow"><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
+<header class="page-intro">
 <h1>Отделение № {{ office_id }}</h1>
-<p>{{ office.region }}{% if office.territory %} · {{ labels.get(office.territory, office.territory) }}{% endif %}{% if office.status %} · {{ labels.get(office.status, office.status) }}{% endif %}</p>
-<p><a href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания и расход</a></p>
+<p class="muted">{{ office.region }}{% if office.territory %} · {{ labels.get(office.territory, office.territory) }}{% endif %}{% if office.status %} · {{ labels.get(office.status, office.status) }}{% endif %}</p>
+<nav class="actions" aria-label="Действия с отделением">
+<a class="button" href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания и расход</a>
 {% if g.identity.role in (3, 4) %}
-<p><a href="{{ url_for('postal.delete_office', office_id=office_id) }}">Удалить отделение</a></p>
+<a class="button button-danger" href="{{ url_for('postal.delete_office', office_id=office_id) }}">Удалить отделение</a>
 {% endif %}
+</nav>
+</header>
+<section class="panel">
 {% if can_edit %}
 <h2>{{ "Редактировать карточку" if card else "Заполнить карточку" }}</h2>
 <form method="post" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<div class="form-grid">
 <label>Адрес <input name="address" maxlength="300" required value="{{ card.address if card else '' }}"></label>
 <label>Тип отделения <input name="office_type" maxlength="100" required value="{{ card.office_type if card else '' }}"></label>
 <label>Территория <select name="territory">
@@ -23,20 +29,23 @@
 </select></label>
 <label>Площадь, м² <input name="area_m2" type="number" min="0.01" max="1000000" step="any" required value="{{ card.area_m2 if card else '' }}"></label>
 <label>Количество этажей <input name="floors" type="number" min="1" max="300" required value="{{ card.floors if card else '' }}"></label>
+</div>
 <label>Режим работы <textarea name="opening_hours" maxlength="2000" required>{{ card.opening_hours if card else '' }}</textarea></label>
 <label>Ответственные <textarea name="responsible" maxlength="4000" placeholder="Должность — ФИО, по одному на строку">{{ card.responsible if card else '' }}</textarea></label>
 <label>Добавить фото <input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
 <small>До 4 МиБ на файл. Можно добавить до 10 фото, по одному за сохранение.</small>
+<div class="gallery">
 {% for photo in photos %}
 <figure>
 <img class="office-photo" src="{{ url_for('postal.office_photo', office_id=office_id, photo_id=photo.id) }}" alt="Фото отделения {{ loop.index }}">
 <label><span><input type="checkbox" name="remove_photo" value="{{ photo.id }}"> Удалить фото</span></label>
 </figure>
 {% endfor %}
-<button>Сохранить карточку</button>
+</div>
+<button class="button-primary">Сохранить карточку</button>
 </form>
 {% elif card %}
-<dl>
+<dl class="facts">
 <dt>Адрес</dt><dd>{{ card.address }}</dd>
 <dt>Тип</dt><dd>{{ card.office_type }}</dd>
 <dt>Площадь</dt><dd>{{ card.area_m2 }} м²</dd>
@@ -44,10 +53,13 @@
 <dt>Режим работы</dt><dd class="line-breaks">{{ card.opening_hours }}</dd>
 <dt>Ответственные</dt><dd class="line-breaks">{{ card.responsible or 'Не указаны' }}</dd>
 </dl>
+<div class="gallery">
 {% for photo in photos %}
 <img class="office-photo" src="{{ url_for('postal.office_photo', office_id=office_id, photo_id=photo.id) }}" alt="Фото отделения {{ loop.index }}">
 {% endfor %}
+</div>
 {% else %}
 <p>Карточка пока не заполнена.</p>
 {% endif %}
+</section>
 {% endblock %}

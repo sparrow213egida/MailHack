@@ -1,5 +1,7 @@
 {% extends "base.html" %}
+{% block layout %}layout-narrow{% endblock %}
 {% block content %}
+<section class="panel">
 {% if office_id is not none %}
 <h1>Удалить отделение № {{ office_id }}?</h1>
 <p>Регион: {{ region }}.</p>
@@ -7,11 +9,14 @@
 <h1>Удалить регион «{{ region }}»?</h1>
 <p>Вместе с регионом будут удалены все его отделения ({{ offices|length }}).</p>
 {% endif %}
-<p>Будут удалены карточки и фотографии отделений, задачи, показания с историей и загруженные месячные данные. Назначенные права доступа к удалённым отделениям будут сняты. Восстановить данные через приложение нельзя.</p>
+<p class="notice">Будут удалены карточки и фотографии отделений, задачи, показания с историей и загруженные месячные данные. Назначенные права доступа к удалённым отделениям будут сняты. Восстановить данные через приложение нельзя.</p>
 <form method="post">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <label><span><input type="checkbox" name="confirm" value="yes" required> Да, я точно хочу удалить {{ "это отделение" if office_id is not none else "этот регион и все его отделения" }}.</span></label>
-<button type="submit">{{ "Удалить отделение" if office_id is not none else "Удалить регион" }}</button>
-<a href="{{ cancel_url }}">Отмена</a>
+<div class="actions">
+<button type="submit" class="button-danger">{{ "Удалить отделение" if office_id is not none else "Удалить регион" }}</button>
+<a class="button" href="{{ cancel_url }}">Отмена</a>
+</div>
 </form>
+</section>
 {% endblock %}
