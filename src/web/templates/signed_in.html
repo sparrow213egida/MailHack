@@ -23,6 +23,7 @@
 </form>
 <ul>{% for item in matching_offices %}<li>{{ item.region }} · № {{ item.office }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.office_type %} · {{ item.office_type }}{% endif %} —
 <a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a> ·
+<a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a> ·
 <a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
 {% if can_view %} · <a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
 </li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>

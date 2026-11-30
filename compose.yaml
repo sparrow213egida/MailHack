@@ -4,6 +4,8 @@ services:
     environment:
       MAILHACK_BEHIND_GATEWAY: "1"
       AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-0}"
+      METER_API_KEY: "${METER_API_KEY:-}"
+      METER_API_OFFICES: "${METER_API_OFFICES:-}"
     expose:
       - "8000"
     healthcheck:

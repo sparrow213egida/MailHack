@@ -66,6 +66,31 @@ def init_db(conn: sqlite3.Connection) -> None:
             CREATE INDEX IF NOT EXISTS office_photos_office ON office_photos(office);
             {TASKS_SCHEMA};
             {TASKS_INDEX};
+            CREATE TABLE IF NOT EXISTS meter_readings (
+                id INTEGER PRIMARY KEY,
+                office TEXT NOT NULL REFERENCES access_offices(office),
+                meter_id TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('reading','consumption')),
+                period_start TEXT NOT NULL DEFAULT '',
+                measured_at TEXT NOT NULL,
+                value TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
+                CHECK((kind = 'reading' AND period_start = '')
+                      OR (kind = 'consumption' AND period_start < measured_at AND period_start <> '')),
+                UNIQUE(office, meter_id, resource, kind, period_start, measured_at)
+            );
+            CREATE TABLE IF NOT EXISTS meter_reading_history (
+                reading_id INTEGER NOT NULL REFERENCES meter_readings(id),
+                revision INTEGER NOT NULL,
+                actor_id INTEGER NOT NULL REFERENCES users(id),
+                changed_at TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('manual','import','rollback')),
+                before_json TEXT,
+                after_json TEXT NOT NULL,
+                PRIMARY KEY(reading_id, revision)
+            );
             CREATE TABLE IF NOT EXISTS auth_sessions (
                 digest BLOB PRIMARY KEY,
                 csrf TEXT NOT NULL,
@@ -91,7 +116,12 @@ def init_db(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE access_grants SET office = NULL WHERE role = 2")
         if version < 3:
             migrate_task_assignee(conn)
-            conn.execute("PRAGMA user_version = 3")
+        if version < 4:
+            columns = {column["name"] for column in conn.execute("PRAGMA table_info(meter_readings)")}
+            if "deleted" not in columns:
+                conn.execute("""ALTER TABLE meter_readings ADD COLUMN deleted INTEGER
+                                NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))""")
+            conn.execute("PRAGMA user_version = 4")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:

@@ -1,0 +1,18 @@
+<label>Номер счётчика <input name="meter_id" required maxlength="64" value="{{ current.meter_id if current else '' }}"></label>
+<label>Ресурс <select name="resource">
+{% for code, (name, unit) in resources.items() %}
+<option value="{{ code }}" {% if current and current.resource == code %}selected{% endif %}>{{ name }} ({{ unit }})</option>
+{% endfor %}
+</select></label>
+<label>Вид записи <select name="kind">
+{% for code, name in kinds.items() %}<option value="{{ code }}" {% if current and current.kind == code %}selected{% endif %}>{{ name }}</option>{% endfor %}
+</select></label>
+{% set date_pattern = '[0-9]{2}\.[0-9]{2}\.[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}' %}
+<p><small>Формат даты и времени — ДД.ММ.ГГГГ ЧЧ:ММ:СС (UTC). Например, 30.11.2026 14:30:00.</small></p>
+<label>Начало периода (только для расхода)
+<input name="period_start" type="text" maxlength="19" pattern="{{ date_pattern }}" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ:СС" value="{{ current.period_start|meter_datetime if current else '' }}">
+</label>
+<label>Дата показания или конец периода
+<input name="measured_at" type="text" maxlength="19" pattern="{{ date_pattern }}" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ:СС" required value="{{ current.measured_at|meter_datetime if current else '' }}">
+</label>
+<label>Значение <input name="value" inputmode="decimal" required maxlength="32" value="{{ current.value if current else '' }}"></label>

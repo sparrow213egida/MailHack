@@ -1,11 +1,11 @@
 from urllib.parse import urlencode
 
-from flask import Blueprint, Response, abort, g, redirect, request
+from flask import Blueprint, Response, abort, g, redirect
 
+import meters
 import office_cards
 import permissions
 from access import dashboard_scope
-from models import AccessLevel
 
 api = Blueprint("postal", __name__)
 
@@ -43,12 +43,14 @@ api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, met
 api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
 
 
-@api.route("/offices/<office_id>/usage", methods=["GET", "POST"])
-def resource_usage(office_id: str) -> Response:
-    permissions.require_office(office_id)
-    if not dashboard_scope(g.identity) or (request.method == "POST" and g.identity["role"] != AccessLevel.ADMINISTRATOR):
-        abort(403)
-    raise NotImplementedError
+api.add_url_rule("/offices/<office_id>/usage", view_func=meters.resource_usage, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/usage/import", view_func=meters.import_meter_readings, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/usage/export/<file_type>", view_func=meters.export_meter_readings)
+api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>", view_func=meters.meter_reading, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>/delete",
+                 view_func=meters.delete_meter_reading, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>/rollback/<int:revision>",
+                 view_func=meters.rollback_meter_reading, methods=["POST"])
 
 
 api.add_url_rule("/offices/<office_id>/journal", view_func=permissions.journal, methods=["GET", "POST"])

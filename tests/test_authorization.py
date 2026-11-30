@@ -151,3 +151,82 @@ class AuthorizationTests(unittest.TestCase):
         with closing(connect(self.path)) as conn:
             task = conn.execute("SELECT assignee, completed_by FROM tasks").fetchone()
             self.assertEqual(tuple(task), (None, self.ids["other"]))
+
+    def test_meter_history_import_export_and_api(self):
+        self.assertEqual(self.grant("admin", "facilities", 2, office="002"), 303)
+        journal = "/offices/OFF-0001/usage"
+        detail = journal + "/1"
+        row = {"meter_id": "M-001", "resource": "gas", "kind": "reading",
+               "period_start": "", "measured_at": "2026-11-29T10:00:00+03:00", "value": "400.125"}
+        self.assertEqual(self.post("regional", journal, **row), 403)
+        self.assertEqual(self.post("employee", "/offices/002/usage", **row), 403)
+        self.assertEqual(self.post("employee", journal, **row), 303)
+        self.assertEqual(self.post("employee", journal, **{
+            **row, "measured_at": "29.11.202020 07:00:00",
+        }), 400)
+        self.assertEqual(self.post("facilities", detail, **{
+            **row, "value": "412.3", "measured_at": "29.11.2026 07:00:00",
+        }, revision=1), 303)
+        self.assertEqual(self.post("employee", detail, **row, revision=1), 409)
+        rollback = detail + "/rollback/1"
+        self.assertEqual(self.post("admin", rollback, revision=2), 403)
+        self.assertEqual(self.post("manager", rollback, revision=2), 303)
+        self.assertEqual(self.post("regional", rollback, revision=3), 403)
+        page = self.clients["regional"].get(detail)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"412.3", page.data)
+        self.assertIn(b"400.125", page.data)
+        self.assertIn(b"29.11.2026 07:00:00 UTC", page.data)
+        self.assertIn(b"29.11.2026 07:00:00 UTC", self.clients["regional"].get(journal).data)
+
+        regional = self.clients["regional"]
+        csv_file = regional.get(journal + "/export/csv")
+        self.assertEqual(csv_file.status_code, 200)
+        self.assertIn(b"M-001,gas,reading,,2026-11-29T07:00:00Z,400.125", csv_file.data)
+        self.assertEqual(regional.get("/offices/003/usage/export/xlsx").status_code, 403)
+        xlsx = self.clients["employee"].get(journal + "/export/xlsx")
+        self.assertEqual(xlsx.status_code, 200)
+        self.assertEqual(self.post("facilities", "/offices/002/usage/import",
+                                   file=(BytesIO(xlsx.data), "roundtrip.xlsx")), 303)
+        self.assertIn(b"400.125", regional.get("/offices/002/usage/export/csv").data)
+
+        header = b"meter_id,resource,kind,period_start,measured_at,value\n"
+        consumption = b"M-001,gas,consumption,2026-11-01T00:00Z,2026-11-29T07:00Z,25.5\n"
+        invalid = b"M-002,gas,reading,,2026-11-29T07:00:00Z,-1\n"
+        self.assertEqual(self.post("manager", journal + "/import",
+                                   file=(BytesIO(header + consumption + invalid), "bad.csv")), 400)
+        self.assertNotIn(b"consumption", regional.get(journal + "/export/csv").data)
+        self.assertEqual(self.post("manager", journal + "/import",
+                                   file=(BytesIO(header + consumption), "valid.csv")), 303)
+
+        self.app.config.update(METER_API_KEY="x" * 32, METER_API_OFFICES="OFF-0001")
+        endpoint = "/api/v1/offices/OFF-0001/readings"
+        external = self.app.test_client()
+        self.assertEqual(external.get(endpoint).status_code, 401)
+        auth = {"Authorization": "Bearer " + "x" * 32}
+        self.assertEqual(external.get("/api/v1/offices/002/readings", headers=auth).status_code, 403)
+        self.assertEqual(external.get(endpoint + "?page=bad", headers=auth).status_code, 400)
+        payload = external.get(endpoint, headers=auth).json
+        self.assertEqual({item["kind"] for item in payload["readings"]}, {"reading", "consumption"})
+        self.assertTrue(all("username" not in item for item in payload["readings"]))
+        with closing(connect(self.path)) as conn:
+            history = conn.execute("SELECT action FROM meter_reading_history WHERE reading_id=1 ORDER BY revision")
+            self.assertEqual([r[0] for r in history], ["manual", "manual", "rollback"])
+
+        delete = detail + "/delete"
+        self.assertEqual(self.post("regional", delete, revision=3), 403)
+        self.assertEqual(self.post("employee", delete, revision=2), 409)
+        self.assertEqual(self.post("employee", delete, revision=3), 303)
+        self.assertNotIn(b"M-001,gas,reading", regional.get(journal + "/export/csv").data)
+        archive = regional.get(journal + "?archived=1")
+        self.assertEqual(archive.status_code, 200)
+        self.assertIn(detail.encode(), archive.data)
+        self.assertIn("Удаление".encode(), regional.get(detail).data)
+        self.assertEqual([row["kind"] for row in external.get(endpoint, headers=auth).json["readings"]],
+                         ["consumption"])
+        self.assertEqual(self.post("employee", detail, **row, revision=4), 409)
+        self.assertEqual(self.post("employee", journal, **row), 409)
+        self.assertEqual(self.post("employee", rollback, revision=4), 403)
+        self.assertEqual(self.post("manager", rollback, revision=4), 303)
+        self.assertIn(b"M-001,gas,reading", regional.get(journal + "/export/csv").data)
+        self.assertIn("Восстановление".encode(), regional.get(detail).data)

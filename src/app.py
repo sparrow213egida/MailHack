@@ -12,6 +12,7 @@ from auth import auth
 
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV, connect, import_office_catalog, init_db
 from routes import api
+from meters import meter_api
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -20,6 +21,8 @@ def create_app(config: dict | None = None) -> Flask:
         DATABASE=DEFAULT_DATABASE_PATH,
         OFFICE_CATALOG=DEFAULT_METRICS_CSV,
         AUTH_COOKIE_SECURE=os.environ.get("AUTH_COOKIE_SECURE") == "1",
+        METER_API_KEY=os.environ.get("METER_API_KEY", ""),
+        METER_API_OFFICES=os.environ.get("METER_API_OFFICES", ""),
     )
     if config:
         app.config.update(config)
@@ -33,6 +36,7 @@ def create_app(config: dict | None = None) -> Flask:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
     app.register_blueprint(auth)
     app.register_blueprint(api)
+    app.register_blueprint(meter_api)
 
     @app.get("/healthz")
     def health():

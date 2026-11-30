@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
+<h1>{{ "Архив показаний" if archived else "Показания и расход" }} · {{ office_id }}</h1>
+{% if archived %}
+<p><a href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Действующие записи</a></p>
+{% else %}
+<p><a href="{{ url_for('postal.resource_usage', office_id=office_id, archived=1) }}">Архив удалённых записей</a></p>
+<p>Выгрузить записи в
+<a href="{{ url_for('postal.export_meter_readings', office_id=office_id, file_type='csv') }}">CSV</a> или
+<a href="{{ url_for('postal.export_meter_readings', office_id=office_id, file_type='xlsx') }}">Excel</a>.
+</p>
+{% if can_write %}
+<details><summary>Добавить запись вручную</summary>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+{% set current = none %}
+{% include "_meter_fields.html" %}
+<button>Добавить запись</button>
+</form>
+</details>
+<details><summary>Импортировать CSV или XLSX</summary>
+<form method="post" enctype="multipart/form-data" action="{{ url_for('postal.import_meter_readings', office_id=office_id) }}">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<p>Используйте столбцы из выгрузки. Совпадающие записи будут обновлены с сохранением истории. Лимит — 1 000 строк и 2 МиБ.</p>
+<label>Файл <input type="file" name="file" accept=".csv,.xlsx" required></label>
+<button>Импортировать</button>
+</form>
+</details>
+{% endif %}
+{% endif %}
+<h2>Записи</h2>
+<ul>{% for row in rows %}
+<li>
+<a href="{{ url_for('postal.meter_reading', office_id=office_id, reading_id=row.id) }}">{{ row.meter_id }} · {{ row.measured_at|meter_datetime }} UTC</a>
+<br>{{ kinds[row.kind] }} · {{ resources[row.resource][0] }} · {{ row.value }} {{ resources[row.resource][1] }}
+{% if row.period_start %}<br>Начало периода {{ row.period_start|meter_datetime }} UTC{% endif %}
+</li>
+{% else %}<li>Записей на этой странице пока нет.</li>{% endfor %}</ul>
+{% if page > 1 %}<a href="{{ url_for('postal.resource_usage', office_id=office_id, page=page - 1, archived=1 if archived else none) }}">Предыдущая страница</a>{% endif %}
+{% if has_next %}<a href="{{ url_for('postal.resource_usage', office_id=office_id, page=page + 1, archived=1 if archived else none) }}">Следующая страница</a>{% endif %}
+{% endblock %}
