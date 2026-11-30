@@ -11,7 +11,7 @@
 <p>За ролью руководителя обратитесь к региональному менеджеру или администратору. За ролью сотрудника или службы эксплуатации можно обратиться и к руководителю отделения.</p>
 </section>
 {% endif %}
-{% if can_view %}<p><a class="button button-primary" href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
+{% if can_view %}<p><a class="button button-primary" href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.office %} · {{ actor.office }}{% elif actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
 </header>
 <div class="workspace-grid">
 {% if offices or catalog_regions %}
@@ -30,7 +30,7 @@
 {% if can_view and selected %}<p><a href="{{ url_for('postal.network_dashboard', **selected) }}">Открыть статистику с этими фильтрами</a></p>{% endif %}
 <ul class="list-cards">{% for item in matching_offices %}<li>
 <strong>№ {{ item.office }}</strong>
-<p class="item-meta">{{ item.region }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.office_type %} · {{ item.office_type }}{% endif %}{% if item.territory %} · {{ labels.get(item.territory, item.territory) }}{% endif %}{% if item.status %} · {{ labels.get(item.status, item.status) }}{% endif %}</p>
+<p class="item-meta">{{ item.region }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.territory %} · {{ labels.get(item.territory, item.territory) }}{% endif %}{% if item.status %} · {{ labels.get(item.status, item.status) }}{% endif %}</p>
 <nav class="actions" aria-label="Отделение № {{ item.office }}">
 <a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a>
 <a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a>
@@ -63,12 +63,13 @@
 {% endif %}
 <section class="panel">
 <h2 id="add-office">Добавить отделение</h2>
+<p class="muted">После создания откроется карточка отделения. В ней можно указать адрес, площадь, этажность, режим работы, ответственных и добавить фото.</p>
 {% if selected.region in catalog_regions and not matching_offices %}
 <p>Регион «{{ selected.region }}» есть в справочнике. По текущим фильтрам отделений пока нет.</p>
 {% endif %}
 <form method="post" action="{{ url_for('postal.add_office') }}">
 <input type="hidden" name="csrf" value="{{ actor.csrf }}">
-<label>ID отделения из данных <input name="office" required maxlength="64"></label>
+<label>ID отделения <input name="office" required maxlength="64"></label>
 <label>Регион <input name="region" list="registered-regions" required maxlength="128" value="{{ selected.region if selected.region in catalog_regions else '' }}"></label>
 <datalist id="registered-regions">{% for name in catalog_regions %}<option value="{{ name }}">{% endfor %}</datalist>
 <button>Добавить отделение</button>
@@ -76,7 +77,7 @@
 </section>
 {% endif %}
 {% if actor.role in (3, 4) %}
-<details id="monthly-import" open><summary>Загрузить месячные данные для дашборда</summary>
+<details id="monthly-import" class="import-panel" open><summary class="button">Загрузить месячные данные для дашборда</summary>
 <form method="post" enctype="multipart/form-data" action="{{ url_for('postal.import_monthly') }}">
 <input type="hidden" name="csrf" value="{{ actor.csrf }}">
 <p>Загрузите один CSV с данными нескольких отделений. Нужны колонки id, «Дата замера», «Регион» и столбцы расхода из исходного файла. Данные попадут в источник «Данные приложения».</p>
@@ -94,7 +95,7 @@
 <label>Логин <input name="username" required maxlength="64"></label>
 <label>Роль <select name="role" id="role-select">{% for role in delegates %}<option value="{{ role.value }}">{{ roles[role] }}</option>{% endfor %}<option value="revoke">Снять доступ</option></select></label>
 {% if not offices %}<p>В вашей зоне доступа пока нет отделений. Справочник заполняется из CSV при запуске приложения.</p>{% endif %}
-<label id="office-field"><span id="office-label">Отделение</span>
+<label id="office-field">Отделение
 <select name="office" id="office-select">
 <option value="">Выберите отделение</option>
 {% for region, items in offices|groupby('region') %}
@@ -103,7 +104,21 @@
 </optgroup>
 {% endfor %}
 </select></label>
-<small id="facility-help" hidden>Выберите одно или несколько отделений. Чтобы выбрать несколько на компьютере, удерживайте Ctrl или ⌘. Новые привязки добавятся к уже назначенным.</small>
+<fieldset id="facility-field" class="facility-field" hidden disabled>
+<legend>Отделения службы эксплуатации</legend>
+<p class="muted">Выберите нужные отделения или весь регион. Выбранные отделения добавятся к уже назначенным.</p>
+{% for region, items in offices|groupby('region') %}
+<details class="facility-region"{% if loop.length == 1 %} open{% endif %}>
+<summary>{{ region }} · {{ items|length }}</summary>
+<label hidden><span><input type="checkbox" data-select-region> Все доступные отделения региона</span></label>
+<div class="facility-offices">
+{% for item in items %}
+<label><span><input type="checkbox" name="office" value="{{ item.office }}"> {{ item.office }}</span></label>
+{% endfor %}
+</div>
+</details>
+{% else %}<p>В вашей зоне доступа пока нет отделений.</p>{% endfor %}
+</fieldset>
 {% if actor.role == 4 %}
 <label id="region-field">Регион
 <select name="region">
@@ -119,9 +134,4 @@
 </aside>
 {% endif %}
 </div>
-<hr>
-<form method="post" action="{{ url_for('auth.logout') }}">
-<input type="hidden" name="csrf" value="{{ actor.csrf }}">
-<button>Выйти</button>
-</form>
 {% endblock %}

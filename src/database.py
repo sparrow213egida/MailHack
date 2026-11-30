@@ -165,7 +165,17 @@ def init_db(conn: sqlite3.Connection) -> None:
             """)
         if version < 7:
             conn.execute("ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
-            conn.execute("PRAGMA user_version = 7")
+        if version < 8:
+            conn.execute("""
+                CREATE TABLE office_tariffs (
+                    office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                    month TEXT NOT NULL,
+                    resource TEXT NOT NULL,
+                    rate TEXT NOT NULL,
+                    PRIMARY KEY (office, month, resource)
+                )
+            """)
+            conn.execute("PRAGMA user_version = 8")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:
@@ -236,7 +246,6 @@ def update_user(conn: sqlite3.Connection, user: User) -> None:
 def list_offices(
     conn: sqlite3.Connection,
     city: str | None = None,
-    office_type: str | None = None,
 ) -> list[PostOffice]:
     raise NotImplementedError
 

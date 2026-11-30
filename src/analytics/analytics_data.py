@@ -8,6 +8,7 @@ from io import StringIO
 from math import isfinite
 
 from catalog.office_filters import OFFICE_CATALOG_SQL
+from metering.meter_data import OFFICE_TOTAL_METER
 
 
 RESOURCE_COLUMNS = {
@@ -160,9 +161,9 @@ def meter_date_supported(row):
     return MIN_ANALYTICS_YEAR <= int(first[:4]) <= int(row["measured_at"][:4]) <= MAX_ANALYTICS_YEAR
 
 
-def measured_months(rows):
+def measured_months(rows, suppressed=()):
     totals = defaultdict(float)
-    covered = []
+    covered = list(suppressed)
     explicit = sorted((row for row in rows if row["kind"] == "consumption"),
                       key=lambda row: (row["measured_at"], row["id"]), reverse=True)
     for row in explicit:
@@ -180,7 +181,8 @@ def measured_months(rows):
         end = datetime.fromisoformat(row["measured_at"])
         for left, right in uncovered(start, end, covered):
             accumulate_months(totals, left, right, (end - start).total_seconds(), float(increase))
-    return totals
+        covered = cover_interval(covered, start, end)
+    return totals, covered
 
 
 def active_meter_rows(conn, allowed):
@@ -201,16 +203,23 @@ def real_data_rows(conn, allowed, readings):
         for row in conn.execute("SELECT office, month, payload FROM dashboard_monthly_import")
         if row["office"] in allowed
     }
-    meters = defaultdict(list)
+    meters = defaultdict(lambda: defaultdict(list))
     for row in readings:
         if meter_date_supported(row):
-            meters[row["office"], row["resource"], row["meter_id"]].append(row)
-    totals = defaultdict(float)
-    for (office, resource, _), meter in meters.items():
-        for month, value in measured_months(meter).items():
-            totals[office, resource, month] += value
-    for (office, resource, month), value in totals.items():
-        data = months.setdefault((office, month), {})
-        data[usage_column(resource)] = value
-        data.setdefault(tariff_column(resource), None)
+            meters[row["office"], row["resource"]][row["meter_id"]].append(row)
+    for (office, resource), by_meter in meters.items():
+        totals, aggregate_periods = measured_months(by_meter.pop(OFFICE_TOTAL_METER, ()))
+        for rows in by_meter.values():
+            individual, _ = measured_months(rows, suppressed=aggregate_periods)
+            for month, value in individual.items():
+                totals[month] += value
+        for month, value in totals.items():
+            data = months.setdefault((office, month), {})
+            data[usage_column(resource)] = value
+            data.setdefault(tariff_column(resource), None)
+    for rate in conn.execute("SELECT office, month, resource, rate FROM office_tariffs"):
+        data = months.get((rate["office"], rate["month"]))
+        resource = rate["resource"]
+        if data is not None and data.get(usage_column(resource)) is not None:
+            data[tariff_column(resource)] = float(rate["rate"])
     return [{"id": office, "Дата замера": month, **data} for (office, month), data in months.items()]

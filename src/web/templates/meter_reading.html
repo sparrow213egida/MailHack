@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% macro describe(row) %}
-{{ row.meter_id }} · {{ resources[row.resource][0] }} · {{ kinds[row.kind] }}<br>
+{{ 'Сумма по отделению' if row.meter_id == office_total_meter else row.meter_id }} · {{ resources[row.resource][0] }} · {{ kinds[row.kind] }}<br>
 {% if row.period_start %}{{ row.period_start|meter_datetime }} — {% endif %}{{ row.measured_at|meter_datetime }} UTC<br>
 {{ row.value }} {{ resources[row.resource][1] }}
 {% endmacro %}

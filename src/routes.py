@@ -7,7 +7,7 @@ from accounts.access import dashboard_scope
 from analytics import analytics_import
 from catalog import catalog_admin, office_cards
 from catalog.office_filters import OFFICE_FILTERS
-from metering import meters
+from metering import meters, tariffs
 from tasks import task_views
 
 api = Blueprint("postal", __name__)
@@ -45,13 +45,17 @@ def office_dashboard(office_id: str) -> Response:
     permissions.require_office(office_id)
     if not dashboard_scope(g.identity):
         abort(403)
-    return redirect("/analytics/?" + urlencode({"office": office_id}))
+    params = {"office": office_id}
+    if request.args.get("source") == "real":
+        params["source"] = "real"
+    return redirect("/analytics/?" + urlencode(params))
 
 
 api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, methods=["GET", "POST", "PATCH"])
 api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
 
 
+api.add_url_rule("/offices/<office_id>/tariffs", view_func=tariffs.office_tariffs, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage", view_func=meters.resource_usage, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage/import", view_func=meters.import_meter_readings, methods=["POST"])
 api.add_url_rule("/offices/<office_id>/usage/export/<file_type>", view_func=meters.export_meter_readings)

@@ -7,7 +7,11 @@
 <p><a class="button" href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Действующие записи</a></p>
 </header>
 {% else %}
-<nav class="actions" aria-label="Выгрузка и архив">
+<nav class="actions" aria-label="Статистика, выгрузка и архив">
+{% if can_view_dashboard %}
+<a class="button" href="{{ url_for('postal.office_dashboard', office_id=office_id, source='real') }}">Статистика по этим данным</a>
+{% endif %}
+<a class="button" href="{{ url_for('postal.office_tariffs', office_id=office_id) }}">Тарифы</a>
 <a class="button" href="{{ url_for('postal.export_meter_readings', office_id=office_id, file_type='csv') }}">Выгрузить CSV</a>
 <a class="button" href="{{ url_for('postal.export_meter_readings', office_id=office_id, file_type='xlsx') }}">Выгрузить Excel</a>
 <a class="button" href="{{ url_for('postal.resource_usage', office_id=office_id, archived=1) }}">Архив удалённых записей</a>
@@ -35,13 +39,13 @@
 {% endif %}
 {% endif %}
 {% if g.identity.role in (3, 4) %}
-<p><a href="{{ url_for('postal.choose_office') }}#monthly-import">Загрузить месячный CSV дашборда исходного формата</a></p>
+<p><a class="button" href="{{ url_for('postal.choose_office', _anchor='monthly-import') }}">Загрузить месячный CSV дашборда исходного формата</a></p>
 {% endif %}
 <section class="journal">
 <h2>Записи</h2>
 <ul class="list-cards">{% for row in rows %}
 <li>
-<a href="{{ url_for('postal.meter_reading', office_id=office_id, reading_id=row.id) }}">{{ row.meter_id }} · {{ row.measured_at|meter_datetime }} UTC</a>
+<a href="{{ url_for('postal.meter_reading', office_id=office_id, reading_id=row.id) }}">{{ 'Сумма по отделению' if row.meter_id == office_total_meter else row.meter_id }} · {{ row.measured_at|meter_datetime }} UTC</a>
 <br>{{ kinds[row.kind] }} · {{ resources[row.resource][0] }} · {{ row.value }} {{ resources[row.resource][1] }}
 {% if row.period_start %}<br>Начало периода {{ row.period_start|meter_datetime }} UTC{% endif %}
 </li>

@@ -1,30 +1,40 @@
 const role = document.getElementById("role-select");
 const office = document.getElementById("office-field");
 const region = document.getElementById("region-field");
-const officeSelect = document.getElementById("office-select");
-const officeLabel = document.getElementById("office-label");
-const facilityHelp = document.getElementById("facility-help");
+const facilities = document.getElementById("facility-field");
 
 function showField(field, shown) {
     if (!field) return;
     field.hidden = !shown;
-    const select = field.querySelector("select");
-    select.disabled = !shown;
-    select.required = shown;
+    for (const select of field.querySelectorAll("select")) {
+        select.disabled = !shown;
+        select.required = shown;
+    }
 }
 
 function updateFields() {
     const facility = role.value === "2";
-    if (officeSelect.multiple !== facility) {
-        officeSelect.selectedIndex = -1;
-        officeSelect.multiple = facility;
-        if (!facility) officeSelect.selectedIndex = 0;
-    }
-    officeSelect.options[0].disabled = facility;
-    officeLabel.textContent = facility ? "Отделения службы эксплуатации" : "Отделение";
-    facilityHelp.hidden = !facility;
-    showField(office, role.value !== "3" && role.value !== "revoke");
+    showField(office, !facility && role.value !== "3" && role.value !== "revoke");
     showField(region, role.value === "3");
+    facilities.hidden = !facility;
+    facilities.disabled = !facility;
+}
+
+for (const group of facilities.querySelectorAll(".facility-region")) {
+    const selectAll = group.querySelector("[data-select-region]");
+    const offices = [...group.querySelectorAll('input[name="office"]')];
+    selectAll.closest("label").hidden = false;
+    function updateRegion() {
+        selectAll.checked = offices.every(input => input.checked);
+        selectAll.indeterminate = !selectAll.checked && offices.some(input => input.checked);
+    }
+    group.addEventListener("change", event => {
+        if (event.target === selectAll) {
+            for (const input of offices) input.checked = selectAll.checked;
+        }
+        updateRegion();
+    });
+    updateRegion();
 }
 
 role.addEventListener("change", updateFields);
