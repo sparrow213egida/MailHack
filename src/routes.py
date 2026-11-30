@@ -2,13 +2,13 @@ from urllib.parse import urlencode
 
 from flask import Blueprint, Response, abort, g, redirect, request
 
-import analytics_import
-import catalog_admin
-import meters
-import office_cards
-import permissions
-from access import dashboard_scope
-from office_filters import OFFICE_FILTERS
+from accounts import permissions
+from accounts.access import dashboard_scope
+from analytics import analytics_import
+from catalog import catalog_admin, office_cards
+from catalog.office_filters import OFFICE_FILTERS
+from metering import meters
+from tasks import task_views
 
 api = Blueprint("postal", __name__)
 
@@ -62,10 +62,10 @@ api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>/rollback/<int:revi
                  view_func=meters.rollback_meter_reading, methods=["POST"])
 
 
-api.add_url_rule("/offices/<office_id>/journal", view_func=permissions.journal, methods=["GET", "POST"])
-
-
-api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/complete", view_func=permissions.complete_entry, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/journal", view_func=task_views.journal, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/complete",
+                 view_func=task_views.complete_entry, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/calendar", view_func=task_views.task_calendar)
 
 
 @api.get("/inbox")

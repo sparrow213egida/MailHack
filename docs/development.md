@@ -11,11 +11,13 @@ Flask пишет в `/app/instance/post_offices.sqlite3` в томе `postal_dat
 | Модуль | Назначение |
 |---|---|
 | `src/app.py`, `src/routes.py` | Фабрика Flask и маршруты |
-| `src/auth.py`, `src/access.py`, `src/permissions.py` | Вход, область доступа, назначения и задачи |
-| `src/office_cards.py`, `src/catalog_admin.py` | Карточки и удаление позиций справочника |
-| `src/meters.py`, `src/meter_data.py`, `src/meter_files.py` | Журнал, история, импорт, выгрузка и API |
-| `src/analytics_data.py`, `src/analytics_import.py` | Подготовка месячных данных и загрузка CSV |
-| `src/dashboard.py`, `src/dashboard_series.py` | Статистика, прогнозы и временные ряды |
+| `src/accounts/` | Вход, область доступа и назначение ролей |
+| `src/catalog/` | Карточки, фильтры и удаление позиций справочника |
+| `src/tasks/` | Журнал, правила повторения и календарь отделения |
+| `src/metering/` | Показания, история, импорт, выгрузка и API |
+| `src/analytics/` | Подготовка месячных данных, загрузка CSV и расчёты для дашборда |
+| `src/dashboard.py` | Точка входа Streamlit |
+| `src/database.py`, `src/models.py` | Схема SQLite и общие модели |
 | `src/web/templates/`, `src/web/static/` | HTML, CSS и JavaScript |
 
 Для тестов в локальном Python-окружении выполните из корня:

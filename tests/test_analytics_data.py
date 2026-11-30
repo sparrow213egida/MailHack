@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from analytics_data import active_meter_rows, office_catalog, parse_monthly_csv, real_data_rows, scoped_office_ids
+from analytics.analytics_data import active_meter_rows, office_catalog, parse_monthly_csv, real_data_rows, scoped_office_ids
 from database import init_db
 
 

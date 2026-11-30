@@ -35,6 +35,7 @@
 <a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a>
 <a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a>
 <a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
+<a href="{{ url_for('postal.task_calendar', office_id=item.office) }}">Календарь</a>
 {% if can_view %}<a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
 </nav></li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>
 {% endif %}

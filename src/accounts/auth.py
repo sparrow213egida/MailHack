@@ -9,7 +9,7 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from access import COOKIE, dashboard_scope, session_identity, token_digest
+from accounts.access import COOKIE, dashboard_scope, session_identity, token_digest
 from database import connect
 
 

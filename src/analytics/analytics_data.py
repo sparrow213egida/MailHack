@@ -7,7 +7,7 @@ from decimal import Decimal
 from io import StringIO
 from math import isfinite
 
-from office_filters import OFFICE_CATALOG_SQL
+from catalog.office_filters import OFFICE_CATALOG_SQL
 
 
 RESOURCE_COLUMNS = {

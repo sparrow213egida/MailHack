@@ -11,14 +11,14 @@ from sklearn.linear_model import LinearRegression
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from access import COOKIE, dashboard_scope, session_identity
-from analytics_data import (
+from accounts.access import COOKIE, dashboard_scope, session_identity
+from analytics.analytics_data import (
     MAX_ANALYTICS_YEAR, MIN_ANALYTICS_YEAR, active_meter_rows, meter_date_supported,
     office_catalog, real_data_rows, scoped_office_ids,
 )
-from dashboard_series import calendar_lags, monthly_value_series
-from meter_data import RESOURCES
-from office_filters import LABELS, OFFICE_FILTERS
+from analytics.dashboard_series import calendar_lags, monthly_value_series
+from metering.meter_data import RESOURCES
+from catalog.office_filters import LABELS, OFFICE_FILTERS
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
 
 st.set_page_config(

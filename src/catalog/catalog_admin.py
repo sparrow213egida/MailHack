@@ -1,6 +1,6 @@
 from flask import abort, g, redirect, render_template, request, url_for
 
-from auth import get_db, validate_csrf
+from accounts.auth import get_db, validate_csrf
 from models import AccessLevel
 
 

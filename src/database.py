@@ -146,7 +146,26 @@ def init_db(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE office_cards ADD COLUMN territory TEXT")
             if "status" not in columns:
                 conn.execute("ALTER TABLE office_cards ADD COLUMN status TEXT")
-            conn.execute("PRAGMA user_version = 5")
+        if version < 6:
+            conn.execute("""
+                CREATE TABLE task_schedules (
+                    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                    first_at TEXT NOT NULL,
+                    interval INTEGER NOT NULL CHECK(interval BETWEEN 1 AND 9999),
+                    unit TEXT CHECK(unit IN ('hours','days','weeks','months','years'))
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE task_occurrence_completions (
+                    task_id INTEGER NOT NULL REFERENCES task_schedules(task_id) ON DELETE CASCADE,
+                    occurrence_at TEXT NOT NULL,
+                    completed_by INTEGER NOT NULL REFERENCES users(id),
+                    PRIMARY KEY (task_id, occurrence_at)
+                )
+            """)
+        if version < 7:
+            conn.execute("ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+            conn.execute("PRAGMA user_version = 7")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:
