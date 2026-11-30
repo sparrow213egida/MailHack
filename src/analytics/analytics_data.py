@@ -7,8 +7,9 @@ from decimal import Decimal
 from io import StringIO
 from math import isfinite
 
-from catalog.office_filters import OFFICE_CATALOG_SQL
+from catalog.office_filters import OFFICE_CATALOG_SQL, OFFICE_ID_HELP, OFFICE_ID_PATTERN
 from metering.meter_data import OFFICE_TOTAL_METER
+from metering.tariff_schedule import effective_tariff, tariff_changes
 
 
 RESOURCE_COLUMNS = {
@@ -38,7 +39,10 @@ def legacy_number(value):
     value = (value or "").strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
     if not value:
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except ValueError:
+        raise ValueError("Вместо числа указано другое значение. Проверьте расход, тариф, площадь и число посетителей.") from None
     if not isfinite(number) or not 0 <= number <= 10**15:
         raise ValueError("Значения расхода, тарифа, площади и посетителей должны быть конечными неотрицательными числами.")
     return number
@@ -65,8 +69,8 @@ def parse_monthly_csv(content):
                 raise ValueError("В строке есть лишние столбцы.")
             office = (row["id"] or "").strip()
             region = (row["Регион"] or "").strip()
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", office):
-                raise ValueError("Некорректный ID отделения.")
+            if not re.fullmatch(OFFICE_ID_PATTERN, office):
+                raise ValueError(f"Проверьте ID отделения. {OFFICE_ID_HELP}")
             if not 1 <= len(region) <= 128 or not region.isprintable():
                 raise ValueError("Некорректный регион.")
             if office_regions.setdefault(office, region) != region:
@@ -75,7 +79,10 @@ def parse_monthly_csv(content):
             try:
                 measured = date.fromisoformat(date_text)
             except ValueError:
-                measured = datetime.strptime(date_text, "%d.%m.%Y").date()
+                try:
+                    measured = datetime.strptime(date_text, "%d.%m.%Y").date()
+                except ValueError:
+                    raise ValueError("Укажите дату замера в формате ГГГГ-ММ-ДД или ДД.ММ.ГГГГ.") from None
             month = measured.replace(day=1).isoformat()
             if (office, month) in entries:
                 raise ValueError("Повторяются отделение и месяц.")
@@ -217,9 +224,22 @@ def real_data_rows(conn, allowed, readings):
             data = months.setdefault((office, month), {})
             data[usage_column(resource)] = value
             data.setdefault(tariff_column(resource), None)
-    for rate in conn.execute("SELECT office, month, resource, rate FROM office_tariffs"):
-        data = months.get((rate["office"], rate["month"]))
-        resource = rate["resource"]
-        if data is not None and data.get(usage_column(resource)) is not None:
-            data[tariff_column(resource)] = float(rate["rate"])
+    changes = tariff_changes(conn, allowed)
+    for (office, month), data in months.items():
+        for resource in RESOURCE_COLUMNS:
+            if data.get(usage_column(resource)) is None:
+                continue
+            _, rate = effective_tariff(changes.get((office, resource), ()), month)
+            if rate is not None:
+                data[tariff_column(resource)] = float(rate)
+    # The journal contributes a monthly total only when its periods cover every day.
+    for attendance in conn.execute(
+        """SELECT office, date(start_date, 'start of month') AS month, SUM(visitor_count) AS total
+           FROM office_attendance GROUP BY office, month
+           HAVING SUM(julianday(end_date) - julianday(start_date) + 1)
+                  = julianday(date(month, '+1 month')) - julianday(month)"""
+    ):
+        data = months.get((attendance["office"], attendance["month"]))
+        if data is not None:
+            data["Кол-во посетителей"] = attendance["total"]
     return [{"id": office, "Дата замера": month, **data} for (office, month), data in months.items()]

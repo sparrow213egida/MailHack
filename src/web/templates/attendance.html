@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Посещаемость · {{ office_id }}{% endblock %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
+<h1>Посещаемость · {{ office_id }}</h1>
+<p>Для расчёта на посетителя в статистике нужен итог за весь календарный месяц. Можно внести его одной записью или несколькими периодами без пропусков и пересечений.</p>
+{% if can_edit %}
+<section class="panel">
+  <h2>Записать число посетителей</h2>
+  {% if error %}<p role="alert" class="form-error">{{ error }}</p>{% endif %}
+  <p class="muted">Укажите обе даты включительно в пределах одного месяца. Если посетителей не было, введите 0. Для исправления числа повторите даты исходной записи.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+    <div class="form-grid">
+      <label>Начало периода <input type="date" name="start_date" required min="{{ min_date }}" max="{{ max_date }}" value="{{ values.start_date | default('') }}"></label>
+      <label>Конец периода <input type="date" name="end_date" required min="{{ min_date }}" max="{{ max_date }}" value="{{ values.end_date | default('') }}"></label>
+    </div>
+    <label>Количество посетителей <input type="number" name="visitor_count" required min="0" max="1000000000" step="1" value="{{ values.visitor_count | default('') }}"></label>
+    <button class="button-primary">Сохранить</button>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Записи</h2>
+  {% if records %}
+  <table>
+    <thead><tr><th scope="col">Начало периода</th><th scope="col">Конец периода</th><th scope="col">Посетители</th></tr></thead>
+    <tbody>
+    {% for row in records %}
+    <tr>
+      <td>{{ row.start_date.split('-') | reverse | join('.') }}</td>
+      <td>{{ row.end_date.split('-') | reverse | join('.') }}</td>
+      <td>{{ row.visitor_count }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>Посещаемость ещё не записана.</p>
+  {% endif %}
+</section>
+{% endblock %}

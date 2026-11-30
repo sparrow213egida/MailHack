@@ -3,36 +3,71 @@
 <p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
 <header class="page-intro">
 <h1>Тарифы отделения № {{ office_id }}</h1>
-<p>Тариф действует для выбранного ресурса и месяца. Ручной тариф используется в статистике «Данные приложения» вместо тарифа из CSV.</p>
+<p>Ручной тариф действует с начала выбранного месяца до следующего изменения по этому ресурсу. Если ручной тариф не действует, статистика «Данные приложения» берёт цену из CSV за соответствующий месяц.</p>
 {% if can_view_dashboard %}
 <a class="button" href="{{ url_for('postal.office_dashboard', office_id=office_id, source='real') }}">Статистика отделения</a>
 {% endif %}
 </header>
-<form method="get" class="actions task-period-form">
-<label>Месяц <input name="month" type="month" value="{{ month }}" min="{{ min_year }}-01" max="{{ max_year }}-12" required></label>
-<button>Показать тарифы</button>
+<details class="panel">
+<summary>Выбрать месяц и год · {{ selected_month }}</summary>
+<form method="get" action="{{ url_for('postal.office_tariffs', office_id=office_id) }}">
+<label>Год
+<select name="year" required>
+{% for year in years %}<option value="{{ year }}" {% if year == month[:4] | int %}selected{% endif %}>{{ year }}</option>{% endfor %}
+</select>
+</label>
+<div class="tariff-months" role="group" aria-label="Месяц">
+{% for number, name in month_options %}
+<button type="submit" name="month_number" value="{{ '%02d' | format(number) }}"
+        {% if number == month[5:7] | int %}class="button-primary" aria-current="date"{% endif %}>{{ name }}</button>
+{% endfor %}
+</div>
 </form>
+</details>
 <section class="journal">
 {% for code, (label, unit) in resources.items() %}
-<article>
+{% set since, rate = effective[code] %}
+<article id="tariff-{{ code }}">
 <h2>{{ label }}</h2>
+<p><strong>Тариф за выбранный месяц</strong>
+{% if rate is not none %}{{ rate }} ₽ за {{ unit }} · ручной с {{ month_label(since) }}
+{% elif imported[code] is not none %}{{ imported[code] }} ₽ за {{ unit }} · из CSV
+{% else %}—{% endif %}</p>
+{% if notice_resource == code %}
+{% if notice == 'save' and since == month ~ '-01' and rate is not none %}
+<p class="notice notice-neutral" role="status">Тариф {{ rate }} ₽ за {{ unit }} сохранён. Начало действия — {{ selected_month }}.</p>
+{% elif notice == 'reset' and since == month ~ '-01' and rate is none %}
+<p class="notice notice-neutral" role="status">Переход на тариф из CSV сохранён. Начало действия — {{ selected_month }}.</p>
+{% elif notice == 'delete' and since != month ~ '-01' %}
+<p class="notice notice-neutral" role="status">Изменение за месяц «{{ selected_month }}» удалено.</p>
+{% endif %}
+{% endif %}
 {% if can_edit %}
 <form method="post">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <input type="hidden" name="month" value="{{ month }}">
 <input type="hidden" name="resource" value="{{ code }}">
-<label>Ручной тариф, ₽ за {{ unit }}
-<input name="rate" inputmode="decimal" maxlength="16" pattern="[0-9]{1,9}([.,][0-9]{1,6})?" value="{{ manual.get(code, '') }}" required>
+<label>Ручной тариф с месяца «{{ selected_month }}», ₽ за {{ unit }}
+<input name="rate" inputmode="decimal" maxlength="16" pattern="[0-9]{1,9}([.,][0-9]{1,6})?" value="{{ rate if rate is not none else '' }}" required>
 </label>
-<p class="muted">Тариф из CSV: {% if imported[code] is not none %}{{ imported[code] }} ₽ за {{ unit }}{% else %}—{% endif %}</p>
+<p class="muted">Тариф из CSV за выбранный месяц {% if imported[code] is not none %}· {{ imported[code] }} ₽ за {{ unit }}{% else %}· —{% endif %}</p>
 <div class="actions">
-<button class="button-primary" name="action" value="save">Сохранить</button>
-{% if code in manual %}<button name="action" value="reset" formnovalidate>Сбросить ручной тариф</button>{% endif %}
+<button class="button-primary" name="action" value="save">Сохранить тариф</button>
+{% if rate is not none %}<button name="action" value="reset" formnovalidate>Перейти на тариф из CSV с этого месяца</button>{% endif %}
+{% if since == month ~ '-01' %}<button name="action" value="delete" formnovalidate>Удалить изменение за этот месяц</button>{% endif %}
 </div>
 </form>
-{% else %}
-{% set rate = manual.get(code, imported[code]) %}
-<p>{% if rate is not none %}{{ rate }} ₽ за {{ unit }}{% else %}Тариф не задан{% endif %}</p>
+{% endif %}
+{% if history[code] %}
+<details class="tariff-history">
+<summary>История изменений тарифов · {{ history[code] | length }}</summary>
+<ul>
+{% for change_month, change_rate in history[code] | reverse %}
+<li><a href="{{ url_for('postal.office_tariffs', office_id=office_id, month=change_month[:7], _anchor='tariff-' ~ code) }}">{{ month_label(change_month) }}</a>
+· {% if change_rate is none %}тариф из CSV{% else %}{{ change_rate }} ₽ за {{ unit }}{% endif %}</li>
+{% endfor %}
+</ul>
+</details>
 {% endif %}
 </article>
 {% endfor %}

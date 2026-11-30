@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Не удалось выполнить действие · MailHack{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Не удалось выполнить действие</h1>
+  <p role="alert" class="form-error">{{ message }}</p>
+  <a class="button" href="{{ back_url }}">Вернуться в раздел</a>
+</section>
+{% endblock %}
