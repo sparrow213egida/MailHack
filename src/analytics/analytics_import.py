@@ -3,8 +3,8 @@ import json
 
 from flask import abort, g, render_template, request
 
-from analytics_data import parse_monthly_csv
-from auth import get_db, validate_csrf
+from analytics.analytics_data import parse_monthly_csv
+from accounts.auth import get_db, validate_csrf
 from models import AccessLevel
 
 

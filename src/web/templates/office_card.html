@@ -5,6 +5,8 @@
 <h1>Отделение № {{ office_id }}</h1>
 <p class="muted">{{ office.region }}{% if office.territory %} · {{ labels.get(office.territory, office.territory) }}{% endif %}{% if office.status %} · {{ labels.get(office.status, office.status) }}{% endif %}</p>
 <nav class="actions" aria-label="Действия с отделением">
+<a class="button" href="{{ url_for('postal.journal', office_id=office_id) }}">Задачи</a>
+<a class="button" href="{{ url_for('postal.task_calendar', office_id=office_id) }}">Календарь</a>
 <a class="button" href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания и расход</a>
 {% if g.identity.role in (3, 4) %}
 <a class="button button-danger" href="{{ url_for('postal.delete_office', office_id=office_id) }}">Удалить отделение</a>

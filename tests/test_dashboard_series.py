@@ -6,7 +6,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from dashboard_series import calendar_lags, monthly_value_series
+from analytics.dashboard_series import calendar_lags, monthly_value_series
 
 
 class DashboardSeriesTests(unittest.TestCase):

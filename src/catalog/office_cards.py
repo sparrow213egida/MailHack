@@ -4,10 +4,10 @@ from math import isfinite
 from flask import Response, abort, g, redirect, render_template, request, url_for
 from PIL import Image, ImageOps
 
-from auth import get_db, validate_csrf
+from accounts.auth import get_db, validate_csrf
 from models import AccessLevel
-from office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_STATUSES, TERRITORIES
-from permissions import require_office
+from catalog.office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_STATUSES, TERRITORIES
+from accounts.permissions import require_office
 
 
 MAX_PHOTO_BYTES = 4 * 1024 * 1024

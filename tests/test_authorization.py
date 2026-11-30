@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from access import COOKIE, dashboard_scope, session_identity
+from accounts.access import COOKIE, dashboard_scope, session_identity
 from app import create_app
 from database import connect
 
@@ -92,6 +92,86 @@ class AuthorizationTests(unittest.TestCase):
             done = conn.execute("SELECT assignee, completed_by FROM tasks").fetchone()
             self.assertEqual(tuple(done), (self.ids["facilities"], self.ids["employee"]))
         self.assertIn(b"employee", self.clients["manager"].get(journal).data)
+
+    def test_recurring_tasks_and_office_calendar(self):
+        office = "/offices/OFF-0001"
+        journal = office + "/journal"
+        calendar = office + "/calendar"
+        task = {"description": "Проверить журнал", "assignee": self.ids["facilities"],
+                "first_at": "2027-01-31T10:00", "unit": "months", "interval": "1"}
+        self.assertEqual(self.post("employee", journal, **task), 403)
+        for fields in ({"first_at": ""}, {"interval": "0"}, {"unit": "invalid"}):
+            self.assertEqual(self.post("manager", journal, **{**task, **fields}), 400)
+        self.assertEqual(self.post("manager", journal, **task), 303)
+        self.assertEqual(self.post("manager", journal, description="Разовая задача",
+                                   first_at="2027-02-25T12:00"), 303)
+        with closing(connect(self.path)) as conn:
+            conn.execute("INSERT INTO tasks(office, description, created_by) VALUES (?, ?, ?)",
+                         ("OFF-0001", "Старая задача", self.ids["manager"]))
+            conn.commit()
+
+        february = "?view=month&date=2027-02-20"
+        january = "?view=month&date=2027-01-01"
+        march = "?view=month&date=2027-03-01"
+        client = self.clients["employee"]
+        self.assertEqual(self.clients["other"].get(calendar + february).status_code, 403)
+        self.assertEqual(client.get(calendar + "?view=week&date=2027-02-30").status_code, 400)
+        first = "2027-01-31T10:00"
+        second = "2027-02-28T10:00"
+        page = client.get(journal + february)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(second.encode(), page.data)
+        self.assertNotIn(f'value="{first}"'.encode(), page.data)
+        self.assertIn(b'2027-03-31T10:00', client.get(journal + march).data)
+        finish = journal + "/1/complete" + february
+        self.assertEqual(self.post("employee", finish, occurrence_at="2027-02-27T10:00",
+                                   confirm_other="yes"), 400)
+        self.assertEqual(self.post("employee", finish, occurrence_at=second), 400)
+        self.assertEqual(self.post("employee", finish, occurrence_at=second, confirm_other="yes"), 303)
+        self.assertEqual(self.post("facilities", finish, occurrence_at=second), 303)
+
+        with closing(connect(self.path)) as conn:
+            rows = conn.execute("SELECT occurrence_at, completed_by FROM task_occurrence_completions").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(second, self.ids["employee"])])
+            self.assertIsNone(conn.execute("SELECT completed_by FROM tasks WHERE id=1").fetchone()[0])
+
+        week = client.get(calendar + "?view=week&date=2027-02-28").data
+        self.assertIn("✓ employee".encode(), week)
+        self.assertIn("Разовая задача".encode(), week)
+        self.assertIn("Старая задача".encode(), week)
+        self.assertIn("Без срока".encode(), week)
+        self.assertNotIn("Разовая задача".encode(), client.get(calendar + january).data)
+        self.assertIn("Не выполнено".encode(), client.get(calendar + january).data)
+
+        self.assertEqual(self.post("manager", journal, title="Уборка", description="Протереть стойку",
+                                   assignee=self.ids["facilities"], first_at="2027-02-28T10:00",
+                                   unit="hours", interval="1"), 303)
+        hourly = journal + "/4/complete" + february
+        hours = ["2027-02-28T10:00", "2027-02-28T11:00"]
+        self.assertEqual(self.post("employee", hourly, occurrence_at=hours), 400)
+        self.assertEqual(self.post("employee", hourly, occurrence_at=[*hours, "2027-02-28T12:30"],
+                                   confirm_other="yes"), 400)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_occurrence_completions WHERE task_id=4",
+            ).fetchone()[0], 0)
+        self.assertEqual(self.post("employee", hourly, occurrence_at=hours, confirm_other="yes"), 303)
+        table = client.get(journal + february).data.split(b'<article id="task-4">', 1)[1].split(b'</article>', 1)[0]
+        self.assertIn("Уборка".encode(), table)
+        self.assertIn("Протереть стойку".encode(), table)
+        self.assertEqual(table.count(b'name="confirm_other"'), 1)
+        self.assertEqual(table.count(b'checked disabled'), 2)
+        self.assertIn(b'name="occurrence_at" value="2027-02-28T12:00"', table)
+        self.assertIn("Уборка".encode(), client.get(calendar + february).data)
+        with closing(connect(self.path)) as conn:
+            rows = conn.execute("""SELECT occurrence_at, completed_by FROM task_occurrence_completions
+                                   WHERE task_id=4 ORDER BY occurrence_at""").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(key, self.ids["employee"]) for key in hours])
+
+        self.assertEqual(self.post("admin", office + "/delete", confirm="yes"), 303)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_schedules").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_occurrence_completions").fetchone()[0], 0)
 
     def test_office_card_and_private_photo(self):
         office = "/offices/OFF-0001"

@@ -2,10 +2,10 @@ import re
 
 from flask import abort, g, redirect, render_template, request, url_for
 
-from access import ROLE_NAMES, dashboard_scope, facility_offices
-from auth import get_db, validate_csrf
+from accounts.access import ROLE_NAMES, dashboard_scope, facility_offices
+from accounts.auth import get_db, validate_csrf
 from models import AccessLevel as Role
-from office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_FILTERS
+from catalog.office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_FILTERS
 
 
 DELEGATES = {
@@ -177,58 +177,3 @@ def add_region():
             abort(409, "Этот регион уже есть.")
         conn.execute("DELETE FROM deleted_regions WHERE name=?", (name,))
     return redirect(url_for("postal.choose_office", region=name, _anchor="add-office"), code=303)
-
-
-def journal(office_id):
-    require_office(office_id)
-    conn = get_db()
-    can_create = g.identity["role"] != Role.BRANCH_EMPLOYEE
-    if request.method == "POST":
-        validate_csrf()
-        if not can_create:
-            abort(403)
-        description = request.form.get("description", "").strip()
-        assignee_value = request.form.get("assignee", "").strip()
-        assignee = request.form.get("assignee", type=int)
-        if assignee_value and (assignee is None or not 0 < assignee < 2**63):
-            abort(400, "Выберите исполнителя из списка.")
-        if not 1 <= len(description) <= 2000:
-            abort(400, "Описание должно содержать от 1 до 2000 символов.")
-        if assignee is not None and not conn.execute("""SELECT 1 FROM access_grants WHERE user_id=:user AND office=:office
-                             UNION ALL SELECT 1 FROM facility_offices WHERE user_id=:user AND office=:office""",
-                            {"user": assignee, "office": office_id}).fetchone():
-            abort(400, "Исполнитель должен быть из этого отделения.")
-        with conn:
-            conn.execute("INSERT INTO tasks(office, description, assignee, created_by) VALUES (?, ?, ?, ?)",
-                         (office_id, description, assignee, g.identity["user_id"]))
-        return redirect(url_for("postal.journal", office_id=office_id), code=303)
-    tasks = conn.execute(
-        """SELECT t.*, a.username AS assigned_name, c.username AS completed_name FROM tasks t
-           LEFT JOIN users a ON a.id=t.assignee LEFT JOIN users c ON c.id=t.completed_by
-           WHERE t.office=? ORDER BY t.id DESC""", (office_id,),
-    ).fetchall()
-    people = conn.execute(
-        """SELECT id, username FROM users WHERE id IN (
-               SELECT user_id FROM access_grants WHERE office=:office
-               UNION SELECT user_id FROM facility_offices WHERE office=:office
-           ) ORDER BY username""", {"office": office_id},
-    ).fetchall() if can_create else []
-    return render_template("tasks.html", tasks=tasks, office=office_id, people=people, can_create=can_create)
-
-
-def complete_entry(office_id, entry_id):
-    require_office(office_id)
-    validate_csrf()
-    conn = get_db()
-    task = conn.execute("SELECT assignee, completed_by FROM tasks WHERE id=? AND office=?",
-                        (entry_id, office_id)).fetchone()
-    if task is None:
-        abort(404)
-    if task["completed_by"] is None:
-        actor_id = g.identity["user_id"]
-        if task["assignee"] not in (None, actor_id) and request.form.get("confirm_other") != "yes":
-            abort(400, "Это чужая задача. Подтвердите выполнение в журнале.")
-        with conn:
-            conn.execute("UPDATE tasks SET completed_by=? WHERE id=? AND office=? AND completed_by IS NULL",
-                         (actor_id, entry_id, office_id))
-    return redirect(url_for("postal.journal", office_id=office_id), code=303)

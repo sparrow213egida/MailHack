@@ -8,11 +8,11 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from models import AccessLevel
 
-from auth import auth
+from accounts.auth import auth
 
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV, connect, import_office_catalog, init_db
 from routes import api
-from meters import meter_api
+from metering.meters import meter_api
 
 
 def create_app(config: dict | None = None) -> Flask:

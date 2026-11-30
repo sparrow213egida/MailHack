@@ -1,37 +1,93 @@
 {% extends "base.html" %}
-{% block content %}
-<p class="eyebrow"><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
-<header class="page-intro">
-<h1>Задачи отделения № {{ office }}</h1>
-</header>
-{% if can_create %}
-<section class="panel">
-<h2>Поставить задачу</h2>
-<form method="post">
-<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
-<label>Описание <textarea name="description" required maxlength="2000"></textarea></label>
-<label>Исполнитель <select name="assignee"><option value="">Без исполнителя</option>{% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}</select></label>
-<button class="button-primary">Создать задачу</button>
-</form>
-</section>
-{% endif %}
-<section class="journal">
-<h2>Журнал</h2>
-{% for task in tasks %}
-<article>
-<p><strong>№ {{ task.id }}</strong> {{ task.description }}</p>
-<p>Назначено: {{ task.assigned_name or 'Без исполнителя' }}</p>
-{% if task.completed_by is not none %}
-<p>Выполнил: {{ task.completed_name }}</p>
+{% from "task_period.html" import period_controls %}
+{% macro completion(task) %}
+{% if task.completed_name %}
+<p class="task-completed">✓ Выполнил: {{ task.completed_name }}</p>
 {% else %}
-<form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id) }}">
+<form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id, view=period.view, date=period.selected) }}">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 {% if task.assignee is not none and task.assignee != g.identity.user_id %}
 <label><span><input type="checkbox" required name="confirm_other" value="yes"> Это чужая задача. Подтверждаю, что выполнил её лично.</span></label>
 {% endif %}
 <button>Отметить выполненной</button>
 </form>
-{% endif %}</article>
+{% endif %}
+{% endmacro %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office) }}">Карточка отделения</a></p>
+<header class="page-intro">
+<h1>Задачи отделения № {{ office }}</h1>
+<a class="button" href="{{ url_for('postal.task_calendar', office_id=office, view=period.view, date=period.selected) }}">Календарь</a>
+</header>
+{% if can_create %}
+<section class="panel">
+<h2>Поставить задачу</h2>
+<form method="post" id="task-form">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<label>Название <input name="title" maxlength="120"></label>
+<label>Описание <textarea name="description" required maxlength="2000"></textarea></label>
+<label>Исполнитель <select name="assignee"><option value="">Без исполнителя</option>{% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}</select></label>
+<div class="form-grid">
+<label>Срок или первое исполнение (МСК)
+<input type="datetime-local" name="first_at" min="0002-01-01T00:00" max="9998-12-31T23:59">
+</label>
+<label>Повторение <select name="unit"><option value="">Разовая задача</option>{% for unit, label in units.items() %}<option value="{{ unit }}">{{ label }}</option>{% endfor %}</select></label>
+<label id="task-interval">Повторять каждые N единиц <input type="number" name="interval" value="1" min="1" max="9999" step="1"></label>
+</div>
+<button class="button-primary">Создать задачу</button>
+</form>
+<script src="{{ url_for('static', filename='tasks.js') }}" defer></script>
+</section>
+{% endif %}
+<section class="journal">
+<h2>Журнал</h2>
+{% if tasks|selectattr('unit')|first is defined %}
+{{ period_controls(office, period, 'postal.journal') }}
+{% endif %}
+{% for task in tasks %}
+<article id="task-{{ task.id }}">
+<h3 id="task-heading-{{ task.id }}">№ {{ task.id }}{% if task.title %} · {{ task.title }}{% elif task.unit %} · Повторяющаяся задача{% endif %}</h3>
+<p class="line-breaks">{{ task.description }}</p>
+<p>Назначено: {{ task.assigned_name or 'Без исполнителя' }}</p>
+{% if task.unit %}
+<p>Интервал: {{ task.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[task.unit] }} · Первое исполнение: {{ task.first_at[8:10] }}.{{ task.first_at[5:7] }}.{{ task.first_at[:4] }} {{ task.first_at[11:] }} МСК</p>
+{% set rows = occurrences.get(task.id, ()) %}
+{% if rows %}
+{% set has_pending = rows|rejectattr('completed')|first is defined %}
+<form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id, view=period.view, date=period.selected) }}">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+{% if has_pending and task.assignee is not none and task.assignee != g.identity.user_id %}
+<label><span><input type="checkbox" required name="confirm_other" value="yes"> Задача назначена другому сотруднику. Подтверждаю, что лично выполнил отмеченные работы.</span></label>
+{% endif %}
+<div class="task-table-scroll">
+<table class="task-occurrences" aria-labelledby="task-heading-{{ task.id }}">
+<thead><tr><th scope="col">Дата и время</th><th scope="col">Выполнил</th><th scope="col">Готово</th></tr></thead>
+<tbody>
+{% for occurrence in rows %}
+{% set time_label = occurrence.due.strftime('%d.%m.%Y %H:%M') %}
+<tr>
+<td><time datetime="{{ occurrence.key }}">{{ time_label }}</time></td>
+<td>{{ occurrence.completed or '—' }}</td>
+<td>
+{% if occurrence.completed %}
+<input type="checkbox" checked disabled aria-label="Выполнено {{ time_label }}">
+{% else %}
+<input type="checkbox" name="occurrence_at" value="{{ occurrence.key }}" aria-label="Отметить выполнение {{ time_label }}">
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if has_pending %}<button>Сохранить отметки</button>{% endif %}
+</form>
+{% else %}<p class="muted">В выбранном периоде исполнений нет.</p>{% endif %}
+{% else %}
+{% if task.first_at %}<p>Срок: {{ task.first_at[8:10] }}.{{ task.first_at[5:7] }}.{{ task.first_at[:4] }} {{ task.first_at[11:] }} МСК</p>{% endif %}
+{{ completion(task) }}
+{% endif %}
+</article>
 {% else %}<p class="notice notice-neutral">В журнале пока нет задач.</p>{% endfor %}
 </section>
 {% endblock %}
