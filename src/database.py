@@ -36,8 +36,20 @@ def init_db(conn: sqlite3.Connection) -> None:
                 username TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS regions (
+                name TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS access_offices (
                 office TEXT PRIMARY KEY, region TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS deleted_regions (name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS deleted_offices (office TEXT PRIMARY KEY);
+            INSERT OR IGNORE INTO regions(name) SELECT DISTINCT region FROM access_offices;
+            CREATE TABLE IF NOT EXISTS dashboard_monthly_import (
+                office TEXT NOT NULL REFERENCES access_offices(office),
+                month TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (office, month)
             );
             CREATE TABLE IF NOT EXISTS access_grants (
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -49,6 +61,11 @@ def init_db(conn: sqlite3.Connection) -> None:
                 office TEXT NOT NULL REFERENCES access_offices(office),
                 PRIMARY KEY(user_id, office)
             );
+            CREATE TABLE IF NOT EXISTS office_reference_traits (
+                office TEXT PRIMARY KEY REFERENCES access_offices(office),
+                territory TEXT,
+                status TEXT
+            );
             CREATE TABLE IF NOT EXISTS office_cards (
                 office TEXT PRIMARY KEY REFERENCES access_offices(office),
                 address TEXT NOT NULL,
@@ -56,7 +73,9 @@ def init_db(conn: sqlite3.Connection) -> None:
                 area_m2 REAL NOT NULL CHECK(area_m2 > 0),
                 floors INTEGER NOT NULL CHECK(floors > 0),
                 opening_hours TEXT NOT NULL,
-                responsible TEXT NOT NULL
+                responsible TEXT NOT NULL,
+                territory TEXT,
+                status TEXT
             );
             CREATE TABLE IF NOT EXISTS office_photos (
                 id INTEGER PRIMARY KEY,
@@ -121,7 +140,13 @@ def init_db(conn: sqlite3.Connection) -> None:
             if "deleted" not in columns:
                 conn.execute("""ALTER TABLE meter_readings ADD COLUMN deleted INTEGER
                                 NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1))""")
-            conn.execute("PRAGMA user_version = 4")
+        if version < 5:
+            columns = {column["name"] for column in conn.execute("PRAGMA table_info(office_cards)")}
+            if "territory" not in columns:
+                conn.execute("ALTER TABLE office_cards ADD COLUMN territory TEXT")
+            if "status" not in columns:
+                conn.execute("ALTER TABLE office_cards ADD COLUMN status TEXT")
+            conn.execute("PRAGMA user_version = 5")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:
@@ -142,6 +167,7 @@ def import_office_catalog(conn: sqlite3.Connection, path: Path) -> None:
     if not path.is_file():
         return
     offices: dict[str, str] = {}
+    traits: dict[str, tuple[str, str | None, str | None]] = {}
     with path.open(encoding="utf-8-sig", newline="") as source:
         rows = csv.DictReader(source)
         if not {"id", "Регион"}.issubset(rows.fieldnames or ()):
@@ -153,11 +179,30 @@ def import_office_catalog(conn: sqlite3.Connection, path: Path) -> None:
                 if office in offices and offices[office] != region:
                     raise ValueError(f"У отделения {office} указано несколько регионов.")
                 offices[office] = region
+                date_text = (row.get("Дата замера") or "").strip()
+                territory = (row.get("Городское или сельское") or "").strip().casefold() or None
+                status = (row.get("Открытые и закрытые") or "").strip().casefold() or None
+                if (territory or status) and (office not in traits or date_text >= traits[office][0]):
+                    traits[office] = (date_text, territory, status)
 
     with conn:
         conn.executemany(
-            "INSERT INTO access_offices(office, region) VALUES (?, ?) ON CONFLICT(office) DO NOTHING",
-            offices.items(),
+            """INSERT OR IGNORE INTO regions(name) SELECT :name
+               WHERE NOT EXISTS (SELECT 1 FROM deleted_regions WHERE name=:name)""",
+            ({"name": region} for region in set(offices.values())),
+        )
+        conn.executemany(
+            """INSERT OR IGNORE INTO access_offices(office, region) SELECT :office, :region
+               WHERE NOT EXISTS (SELECT 1 FROM deleted_offices WHERE office=:office)
+                 AND NOT EXISTS (SELECT 1 FROM deleted_regions WHERE name=:region)""",
+            ({"office": office, "region": region} for office, region in offices.items()),
+        )
+        conn.executemany(
+            """INSERT INTO office_reference_traits(office, territory, status) SELECT :office, :territory, :status
+               WHERE EXISTS (SELECT 1 FROM access_offices WHERE office=:office)
+               ON CONFLICT(office) DO UPDATE SET territory=excluded.territory, status=excluded.status""",
+            ({"office": office, "territory": territory, "status": status}
+             for office, (_, territory, status) in traits.items()),
         )
 
 

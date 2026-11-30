@@ -5,6 +5,7 @@ from flask import abort, g, redirect, render_template, request, url_for
 from access import ROLE_NAMES, dashboard_scope, facility_offices
 from auth import get_db, validate_csrf
 from models import AccessLevel as Role
+from office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_FILTERS
 
 
 DELEGATES = {
@@ -19,8 +20,7 @@ def visible_offices():
     actor = g.identity
     if actor["role"] is None:
         return []
-    sql = """SELECT o.office, o.region, c.office_type, c.address FROM access_offices o
-             LEFT JOIN office_cards c ON c.office = o.office"""
+    sql = OFFICE_CATALOG_SQL
     params = ()
     if actor["role"] == Role.REGIONAL_MANAGER:
         sql += " WHERE o.region = ?"
@@ -42,18 +42,26 @@ def require_office(office):
 def home():
     actor = g.identity
     offices = visible_offices()
-    region = request.args.get("region", "")
-    office_type = request.args.get("type", "")
+    filters = (*OFFICE_FILTERS, ("office", "Отделение", "office", "id"))
+    selected = {key: request.args[key] for key, _, _, _ in filters if request.args.get(key)}
+    catalog_regions = (
+        [row["name"] for row in get_db().execute("SELECT name FROM regions ORDER BY name")]
+        if actor["role"] == Role.ADMINISTRATOR else []
+    )
     matching_offices = [
         item for item in offices
-        if (not region or item["region"] == region)
-        and (not office_type or item["office_type"] == office_type)
+        if all(not selected.get(key) or (item[field] or "Не указано") == selected[key]
+               for key, _, field, _ in filters)
+    ]
+    options = [
+        (key, label, catalog_regions if key == "region" and actor["role"] == Role.ADMINISTRATOR
+         else sorted({item[field] or "Не указано" for item in offices}))
+        for key, label, field, _ in filters
     ]
     return render_template(
         "signed_in.html", actor=actor, offices=offices, matching_offices=matching_offices,
-        regions=sorted({item["region"] for item in offices}),
-        office_types=sorted({item["office_type"] for item in offices if item["office_type"]}),
-        region=region, office_type=office_type, roles=ROLE_NAMES,
+        filters=options, selected=selected, labels=LABELS, roles=ROLE_NAMES,
+        catalog_regions=catalog_regions,
         delegates=DELEGATES.get(actor["role"], ()), can_view=bool(dashboard_scope(actor)),
     )
 
@@ -117,8 +125,8 @@ def manage_access():
             office = next(iter(selected_offices))
         region = None
     else:
-        if not conn.execute("SELECT 1 FROM access_offices WHERE region = ?", (region,)).fetchone():
-            abort(400, "Сначала добавьте отделение в этот регион.")
+        if not conn.execute("SELECT 1 FROM regions WHERE name = ?", (region,)).fetchone():
+            abort(400, "Выберите регион из справочника.")
     with conn:
         conn.execute(
             """INSERT INTO access_grants(user_id, role, office, region) VALUES (?, ?, ?, ?)
@@ -145,11 +153,30 @@ def add_office():
     if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", office) and 1 <= len(region) <= 128):
         abort(400, "Укажите ID отделения и регион из источника статистики.")
     with get_db() as conn:
+        if conn.execute("SELECT 1 FROM deleted_regions WHERE name=?", (region,)).fetchone():
+            abort(409, "Этот регион удалён. Сначала добавьте его заново в справочник.")
+        conn.execute("INSERT OR IGNORE INTO regions(name) VALUES (?)", (region,))
         result = conn.execute("INSERT INTO access_offices VALUES (?, ?) ON CONFLICT(office) DO NOTHING",
                               (office, region))
         if result.rowcount == 0:
             abort(409, "Отделение уже существует.")
+        conn.execute("DELETE FROM deleted_offices WHERE office=?", (office,))
     return redirect(url_for("postal.office_card", office_id=office), code=303)
+
+
+def add_region():
+    validate_csrf()
+    if g.identity["role"] != Role.ADMINISTRATOR:
+        abort(403)
+    name = request.form.get("name", "").strip()
+    if not (1 <= len(name) <= 128 and name.isprintable()):
+        abort(400, "Укажите название региона длиной до 128 символов.")
+    with get_db() as conn:
+        result = conn.execute("INSERT OR IGNORE INTO regions(name) VALUES (?)", (name,))
+        if result.rowcount == 0:
+            abort(409, "Этот регион уже есть.")
+        conn.execute("DELETE FROM deleted_regions WHERE name=?", (name,))
+    return redirect(url_for("postal.choose_office", region=name, _anchor="add-office"), code=303)
 
 
 def journal(office_id):

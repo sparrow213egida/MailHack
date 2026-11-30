@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Данные загружены</h1>
+<p>Записей по месяцам: {{ months }}. Отделений: {{ offices }}.</p>
+<p><a href="/analytics/?source=real">Открыть дашборд по данным приложения</a></p>
+<p><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
+{% endblock %}

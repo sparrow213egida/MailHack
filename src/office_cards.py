@@ -6,6 +6,7 @@ from PIL import Image, ImageOps
 
 from auth import get_db, validate_csrf
 from models import AccessLevel
+from office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_STATUSES, TERRITORIES
 from permissions import require_office
 
 
@@ -45,6 +46,11 @@ def office_card(office_id: str):
         floors = request.form.get("floors", type=int)
         hours = request.form.get("opening_hours", "").strip()
         responsible = request.form.get("responsible", "").strip()
+        current_traits = conn.execute("SELECT territory, status FROM office_cards WHERE office=?", (office_id,)).fetchone()
+        territory = request.form.get("territory", current_traits["territory"] if current_traits else None) or None
+        status = request.form.get("status", current_traits["status"] if current_traits else None) or None
+        if (territory is not None and territory not in TERRITORIES) or (status is not None and status not in OFFICE_STATUSES):
+            abort(400, "Выберите территорию и статус из списка.")
         if not (1 <= len(address) <= 300 and 1 <= len(office_type) <= 100
                 and area is not None and isfinite(area) and 0 < area <= 1_000_000
                 and floors is not None and 1 <= floors <= 300
@@ -55,12 +61,13 @@ def office_card(office_id: str):
         photo = normalize_photo(upload) if upload and upload.filename else None
         with conn:
             conn.execute(
-                """INSERT INTO office_cards VALUES (?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO office_cards(office,address,office_type,area_m2,floors,opening_hours,
+                   responsible,territory,status) VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(office) DO UPDATE SET address=excluded.address,
                    office_type=excluded.office_type, area_m2=excluded.area_m2,
                    floors=excluded.floors, opening_hours=excluded.opening_hours,
-                   responsible=excluded.responsible""",
-                (office_id, address, office_type, area, floors, hours, responsible),
+                   responsible=excluded.responsible, territory=excluded.territory, status=excluded.status""",
+                (office_id, address, office_type, area, floors, hours, responsible, territory, status),
             )
             conn.executemany("DELETE FROM office_photos WHERE office=? AND id=?",
                              ((office_id, photo_id) for photo_id in removal_ids))
@@ -72,11 +79,12 @@ def office_card(office_id: str):
                 conn.execute("INSERT INTO office_photos(office, content) VALUES (?, ?)", (office_id, photo))
         return redirect(url_for("postal.office_card", office_id=office_id), code=303)
 
-    office = conn.execute("SELECT region FROM access_offices WHERE office=?", (office_id,)).fetchone()
+    office = conn.execute(OFFICE_CATALOG_SQL + " WHERE o.office=?", (office_id,)).fetchone()
     card = conn.execute("SELECT * FROM office_cards WHERE office=?", (office_id,)).fetchone()
     photos = conn.execute("SELECT id FROM office_photos WHERE office=? ORDER BY id", (office_id,)).fetchall()
-    return render_template("office_card.html", office_id=office_id, region=office["region"],
-                           card=card, can_edit=can_edit, photos=photos)
+    return render_template("office_card.html", office_id=office_id, office=office, card=card,
+                           can_edit=can_edit, photos=photos, labels=LABELS,
+                           territories=TERRITORIES, statuses=OFFICE_STATUSES)
 
 
 def office_photo(office_id: str, photo_id: int):
