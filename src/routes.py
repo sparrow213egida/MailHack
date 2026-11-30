@@ -1,11 +1,14 @@
 from urllib.parse import urlencode
 
-from flask import Blueprint, Response, abort, g, redirect
+from flask import Blueprint, Response, abort, g, redirect, request
 
+import analytics_import
+import catalog_admin
 import meters
 import office_cards
 import permissions
 from access import dashboard_scope
+from office_filters import OFFICE_FILTERS
 
 api = Blueprint("postal", __name__)
 
@@ -22,13 +25,19 @@ def choose_office() -> Response:
 
 api.add_url_rule("/access", view_func=permissions.manage_access, methods=["POST"])
 api.add_url_rule("/access/offices", view_func=permissions.add_office, methods=["POST"])
+api.add_url_rule("/access/regions", view_func=permissions.add_region, methods=["POST"])
+api.add_url_rule("/access/regions/delete", view_func=catalog_admin.delete_region, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/delete", view_func=catalog_admin.delete_office, methods=["GET", "POST"])
+api.add_url_rule("/dashboard/import", view_func=analytics_import.import_monthly, methods=["POST"])
 
 
 @api.get("/dashboard")
 def network_dashboard() -> Response:
     if not dashboard_scope(g.identity):
         abort(403)
-    return redirect("/analytics/")
+    filters = {key: request.args[key] for key in ("office", *(item[0] for item in OFFICE_FILTERS))
+               if request.args.get(key)}
+    return redirect("/analytics/?" + urlencode(filters) if filters else "/analytics/")
 
 
 @api.get("/offices/<office_id>/dashboard")

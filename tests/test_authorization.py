@@ -230,3 +230,92 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.post("manager", rollback, revision=4), 303)
         self.assertIn(b"M-001,gas,reading", regional.get(journal + "/export/csv").data)
         self.assertIn("Восстановление".encode(), regional.get(detail).data)
+
+
+    def test_bulk_import_scope_and_shared_office_filters(self):
+        header = ("id,Дата замера,Регион,Кол-во газа,Городское или сельское,Открытые и закрытые\n").encode()
+        north = "OFF-0001,2024-01-31,north,10,город,открытое\n002,2024-01-31,north,20,село,закрытое\n".encode()
+        def upload(actor, payload):
+            return self.post(actor, "/dashboard/import", file=(BytesIO(header + payload), "monthly.csv"))
+        self.assertEqual(upload("manager", north), 403)
+        self.assertEqual(upload("regional", north + "003,2024-01-31,north,30,город,открытое\n".encode()), 403)
+        self.assertEqual(upload("regional", north + "NEW,2024-01-31,north,30,город,открытое\n".encode()), 403)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM dashboard_monthly_import").fetchone()[0], 0)
+        self.assertEqual(upload("regional", north), 200)
+        self.assertEqual(upload("admin", "NEW,2024-01-31,east,40,город,открытое\n".encode()), 200)
+        self.assertEqual(self.post("regional", "/offices/002/usage", description="unused"), 403)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM dashboard_monthly_import").fetchone()[0], 3)
+        regional = self.clients["regional"]
+        page = regional.get("/", query_string={"territory": "село", "status": "закрытое"}).data
+        self.assertIn(b'href="/offices/002"', page)
+        self.assertNotIn(b'href="/offices/OFF-0001"', page)
+        self.assertEqual(self.post("manager", "/offices/OFF-0001", address="Post Street 1",
+                                   area_m2="100", floors="1", opening_hours="9-17",
+                                   office_type="A", territory="село", status="закрытое"), 303)
+        page = regional.get("/", query_string={"territory": "село", "status": "закрытое", "type": "A"}).data
+        self.assertIn(b'href="/offices/OFF-0001"', page)
+        self.assertNotIn(b'href="/offices/002"', page)
+        redirected = regional.get("/dashboard", query_string={"territory": "село", "status": "закрытое"})
+        self.assertEqual(redirected.status_code, 302)
+        self.assertIn("territory=", redirected.location)
+        self.assertIn("status=", redirected.location)
+
+
+    def test_catalog_delete_requires_confirmation_and_scope(self):
+        office_url = "/offices/OFF-0001/delete"
+        outsider_url = "/offices/003/delete"
+        region_url = "/access/regions/delete?region=north"
+        regional = self.clients["regional"]
+        admin = self.clients["admin"]
+        self.assertEqual(self.clients["manager"].get(office_url).status_code, 403)
+        self.assertEqual(regional.get(outsider_url).status_code, 403)
+        self.assertEqual(self.post("regional", outsider_url, confirm="yes"), 403)
+        self.assertEqual(regional.get(region_url).status_code, 403)
+        self.assertEqual(self.post("regional", region_url, confirm="yes"), 403)
+        self.assertIn(b'name="confirm"', regional.get(office_url).data)
+        self.assertIn(b'name="confirm"', admin.get(region_url).data)
+        self.assertEqual(regional.post(office_url, data={"confirm": "yes"}).status_code, 403)
+        self.assertEqual(self.post("regional", office_url), 400)
+        self.assertEqual(self.post("admin", region_url), 400)
+
+        self.assertEqual(self.grant("regional", "facilities", 2, office="002"), 303)
+        with closing(connect(self.path)) as conn, conn:
+            conn.execute("""INSERT INTO office_cards(office,address,office_type,area_m2,floors,opening_hours,responsible)
+                            VALUES ('OFF-0001','address','type',50,1,'9-17','')""")
+            conn.execute("INSERT INTO office_photos(office,content) VALUES ('OFF-0001',X'01')")
+            conn.execute("INSERT INTO dashboard_monthly_import VALUES ('OFF-0001','2026-01-01','{}')")
+            conn.execute("INSERT INTO office_reference_traits VALUES ('OFF-0001',NULL,NULL)")
+            conn.execute("INSERT INTO tasks(office,description,created_by) VALUES ('OFF-0001','task',?)",
+                         (self.ids["admin"],))
+            conn.execute("""INSERT INTO meter_readings(office,meter_id,resource,kind,measured_at,value,revision)
+                            VALUES('OFF-0001','1','gas','reading','2026-01-01T00:00:00Z','5',1)""")
+            conn.execute("""INSERT INTO meter_reading_history VALUES
+                            (1,1,?,'2026-01-01T00:00:00Z','manual',NULL,'{}')""", (self.ids["admin"],))
+        self.assertEqual(self.post("regional", office_url, confirm="yes"), 303)
+        with closing(connect(self.path)) as conn:
+            for table in ("office_cards", "office_photos", "dashboard_monthly_import", "office_reference_traits",
+                          "tasks", "meter_readings", "meter_reading_history"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.clients["facilities"].get("/offices/002").status_code, 200)
+        self.assertEqual(self.clients["facilities"].get("/offices/OFF-0001").status_code, 403)
+        self.assertEqual(self.clients["manager"].get("/offices/OFF-0001").status_code, 403)
+        self.assertEqual(self.post("admin", region_url, confirm="yes"), 303)
+        self.assertEqual(self.clients["regional"].get("/internal/dashboard-access").status_code, 403)
+        self.assertEqual(admin.get("/offices/003").status_code, 200)
+
+        source = self.path.parent / "catalog.csv"
+        content = ("id,Регион,Дата замера,Кол-во газа\nOFF-0001,north,2026-01-01,10\n"
+                   "002,north,2026-01-01,20\nNEW,north,2026-01-01,30\n").encode()
+        source.write_bytes(content)
+        create_app({"TESTING": True, "DATABASE": self.path, "OFFICE_CATALOG": source})
+        with closing(connect(self.path)) as conn:
+            self.assertEqual([row[0] for row in conn.execute("SELECT office FROM access_offices")], ["003"])
+            self.assertEqual([row[0] for row in conn.execute("SELECT name FROM regions")], ["south"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], len(self.ids))
+        self.assertEqual(self.post("admin", "/dashboard/import", file=(BytesIO(content), "old.csv")), 409)
+        self.assertEqual(self.post("admin", "/access/regions", name="north"), 303)
+        self.assertEqual(self.post("admin", "/access/offices", office="OFF-0001", region="north"), 303)
+        self.assertEqual(admin.get("/offices/OFF-0001").status_code, 200)

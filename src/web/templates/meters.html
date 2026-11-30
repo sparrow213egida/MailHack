@@ -29,6 +29,9 @@
 </details>
 {% endif %}
 {% endif %}
+{% if g.identity.role in (3, 4) %}
+<p><a href="{{ url_for('postal.choose_office') }}#monthly-import">Загрузить месячный CSV дашборда исходного формата</a></p>
+{% endif %}
 <h2>Записи</h2>
 <ul>{% for row in rows %}
 <li>

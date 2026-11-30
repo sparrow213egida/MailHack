@@ -1,3 +1,4 @@
+import logging
 import os
 import sqlite3
 from contextlib import closing
@@ -8,8 +9,16 @@ import plotly.express as px
 import streamlit as st
 from sklearn.linear_model import LinearRegression
 from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from access import COOKIE, dashboard_scope, session_identity
+from analytics_data import (
+    MAX_ANALYTICS_YEAR, MIN_ANALYTICS_YEAR, active_meter_rows, meter_date_supported,
+    office_catalog, real_data_rows, scoped_office_ids,
+)
+from dashboard_series import calendar_lags, monthly_value_series
+from meter_data import RESOURCES
+from office_filters import LABELS, OFFICE_FILTERS
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
 
 st.set_page_config(
@@ -51,7 +60,6 @@ st.caption("Мониторинг ресурсов, временная прове
 DATA_FILE = DEFAULT_METRICS_CSV
 DATABASE_URL = os.getenv("DATABASE_URL")
 MIN_TRAIN_MONTHS = 6
-DATA_TTL_SECONDS = 3600
 MODEL_TTL_SECONDS = 24 * 60 * 60
 EPSILON = 1e-6
 
@@ -70,6 +78,9 @@ OPTIONAL_DEFAULTS = {
     "Площадь участка": np.nan,
     "Городское или сельское": "Не указано",
     "Открытые и закрытые": "Не указано",
+    "Тип отделения": "Не указано",
+    "Адрес": "Не указан",
+    "Этажей": np.nan,
 }
 
 
@@ -116,25 +127,30 @@ def prepare_dataframe(raw_dataframe):
         if column not in dataframe.columns:
             dataframe[column] = default_value
 
-    date_values = dataframe["Дата замера"].astype(str).str.strip()
-    try:
-        parsed_dates = pd.to_datetime(date_values, format="mixed", dayfirst=True, errors="coerce")
-    except (TypeError, ValueError):
-        parsed_dates = pd.to_datetime(date_values, dayfirst=True, errors="coerce")
+    date_values = dataframe["Дата замера"].astype("string").str.strip()
+    iso = date_values.str.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ])", na=False)
+    parsed_dates = pd.to_datetime(
+        date_values.where(iso).str.slice(0, 10), format="%Y-%m-%d", errors="coerce",
+    ).combine_first(pd.to_datetime(date_values.where(~iso), format="mixed", dayfirst=True, errors="coerce", utc=True)
+                    .dt.tz_localize(None))
+    valid_dates = parsed_dates.dt.year.between(MIN_ANALYTICS_YEAR, MAX_ANALYTICS_YEAR)
+    skipped_dates = int((~valid_dates).sum())
     dataframe["Дата замера"] = parsed_dates
-    dataframe = dataframe.dropna(subset=["Дата замера"]).copy()
-    if dataframe.empty:
-        raise ValueError("В файле нет строк с корректными датами замера.")
+    dataframe = dataframe.loc[valid_dates].copy()
 
     dataframe["id"] = dataframe["id"].astype(str).str.strip()
     dataframe = dataframe[dataframe["id"].ne("") & dataframe["id"].ne("nan")].copy()
+    if dataframe.empty:
+        return dataframe, {}, skipped_dates
 
     categorical_columns = [
         "Регион",
         "Городское или сельское",
         "Открытые и закрытые",
+        "Тип отделения",
+        "Адрес",
     ]
-    numeric_columns = ["Площадь участка", "Кол-во посетителей"]
+    numeric_columns = ["Площадь участка", "Кол-во посетителей", "Этажей"]
     for config in resources.values():
         numeric_columns.extend([config["usage"], config["tariff"]])
 
@@ -151,86 +167,78 @@ def prepare_dataframe(raw_dataframe):
         cost_column = f"Суммарная стоимость {name}"
         dataframe[cost_column] = dataframe[config["usage"]] * dataframe[config["tariff"]]
 
-    aggregation = {
-        "Регион": "first",
-        "Площадь участка": "mean",
-        "Кол-во посетителей": lambda values: values.sum(min_count=1),
-        "Городское или сельское": "first",
-        "Открытые и закрытые": "first",
-    }
+    grouped = dataframe.groupby(["id", "Месяц"], sort=True)
+    summed_columns = ["Кол-во посетителей"]
     for name, config in resources.items():
-        usage_column = config["usage"]
-        cost_column = f"Суммарная стоимость {name}"
-        aggregation[usage_column] = lambda values: values.sum(min_count=1)
-        aggregation[cost_column] = lambda values: values.sum(min_count=1)
+        summed_columns.extend((config["usage"], f"Суммарная стоимость {name}"))
+    metadata = grouped[categorical_columns + ["Этажей"]].first()
+    metadata["Площадь участка"] = grouped["Площадь участка"].mean()
+    panel = metadata.join(grouped[summed_columns].sum(min_count=1)).reset_index()
 
-    panel = (
-        dataframe.groupby(["id", "Месяц"], as_index=False, sort=True)
-        .agg(aggregation)
-        .sort_values(["id", "Месяц"])
-        .reset_index(drop=True)
-    )
-
-    all_months = pd.date_range(panel["Месяц"].min(), panel["Месяц"].max(), freq="MS")
-    all_ids = panel["id"].drop_duplicates().tolist()
-    monthly_grid = pd.MultiIndex.from_product(
-        [all_ids, all_months], names=["id", "Месяц"]
-    ).to_frame(index=False)
-    panel = monthly_grid.merge(panel, on=["id", "Месяц"], how="left")
-    panel = panel.sort_values(["id", "Месяц"]).reset_index(drop=True)
-
-    for column in categorical_columns + ["Площадь участка"]:
+    for column in categorical_columns + ["Площадь участка", "Этажей"]:
         panel[column] = panel.groupby("id", sort=False)[column].transform(
             lambda values: values.ffill().bfill()
         )
 
     panel["Дата замера"] = panel["Месяц"]
-    return panel, resources
+    return panel, resources, skipped_dates
 
 
-@st.cache_data(ttl=DATA_TTL_SECONDS, show_spinner="Загружаем данные...")
-def load_data(csv_path, file_mtime, database_url, data_scope, requested_office=None):
-    if database_url:
-        engine = create_engine(database_url, pool_pre_ping=True)
-        try:
-            with engine.connect() as connection:
-                raw_dataframe = pd.read_sql("SELECT * FROM post_offices_metrics", connection)
-        finally:
-            engine.dispose()
-    else:
-        raw_dataframe = pd.read_csv(csv_path, dtype={"id": str})
-    scope_type, value = data_scope
-    if scope_type == "region":
-        if "Регион" not in raw_dataframe:
-            raise ValueError("В источнике отсутствует регион.")
-        raw_dataframe = raw_dataframe[raw_dataframe["Регион"].astype("string").str.strip().eq(value)]
-    elif scope_type == "office":
-        raw_dataframe = raw_dataframe[raw_dataframe["id"].astype("string").str.strip().eq(value)]
-    elif scope_type == "offices":
-        raw_dataframe = raw_dataframe[raw_dataframe["id"].astype("string").str.strip().isin(value)]
-    elif scope_type != "all":
-        raise ValueError("Нет доступа к статистике.")
-    if requested_office is not None:
-        office_ids = raw_dataframe["id"].astype("string").str.strip()
-        raw_dataframe = raw_dataframe[office_ids.eq(requested_office)]
+def load_data(source, data_scope, requested_office=None):
+    uri = DEFAULT_DATABASE_PATH.as_uri() + "?mode=ro"
+    readings = []
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        catalog = office_catalog(conn)
+        allowed = scoped_office_ids(catalog, data_scope, requested_office)
+        if source == "real":
+            readings = active_meter_rows(conn, allowed)
+            raw_dataframe = pd.DataFrame(real_data_rows(conn, allowed, readings))
+        elif DATABASE_URL:
+            engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+            try:
+                with engine.connect() as source_conn:
+                    raw_dataframe = pd.read_sql("SELECT * FROM post_offices_metrics", source_conn)
+            finally:
+                engine.dispose()
+        else:
+            raw_dataframe = pd.read_csv(DATA_FILE, dtype={"id": str})
+
+    skipped_readings = sum(not meter_date_supported(row) for row in readings)
     if raw_dataframe.empty:
-        return raw_dataframe, {}
-    return prepare_dataframe(raw_dataframe)
+        return raw_dataframe, {}, readings, skipped_readings
+    office_ids = raw_dataframe["id"].astype("string").str.strip()
+    raw_dataframe = raw_dataframe.loc[office_ids.isin(allowed)].copy()
+    if raw_dataframe.empty:
+        return raw_dataframe, {}, readings, skipped_readings
+    raw_dataframe["id"] = office_ids.loc[raw_dataframe.index]
+    for column, field in (("Регион", "region"), ("Площадь участка", "area_m2"),
+                          ("Тип отделения", "office_type"), ("Адрес", "address"), ("Этажей", "floors")):
+        card_values = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
+        if column in raw_dataframe:
+            raw_dataframe[column] = card_values.combine_first(raw_dataframe[column])
+        else:
+            raw_dataframe[column] = card_values
+    for column, field in (("Городское или сельское", "territory"),
+                          ("Открытые и закрытые", "status")):
+        from_card = raw_dataframe["id"].map({office: card[f"card_{field}"] for office, card in catalog.items()})
+        fallback = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
+        source_values = raw_dataframe.get(column, pd.Series(index=raw_dataframe.index, dtype="string"))
+        source_values = source_values.astype("string").str.strip().str.casefold()
+        source_values = source_values.mask(source_values.isin(["", "не указано"]))
+        raw_dataframe[column] = from_card.combine_first(source_values).combine_first(fallback)
+    panel, resources, skipped_dates = prepare_dataframe(raw_dataframe)
+    return panel, resources, readings, skipped_readings + skipped_dates
 
 
 def build_feature_matrix(dataframe, usage_column):
     ordered = dataframe.sort_values(["id", "Месяц"]).copy()
-    grouped_usage = ordered.groupby("id", sort=False)[usage_column]
-    visitors = ordered.groupby("id", sort=False)["Кол-во посетителей"]
-
-    features = pd.DataFrame(index=ordered.index)
+    features = calendar_lags(ordered, {
+        usage_column: {f"Лаг {lag}": lag for lag in range(1, 7)},
+        "Кол-во посетителей": {f"Посетители лаг {lag}": lag for lag in range(1, 4)},
+    })
     features["Площадь участка"] = ordered["Площадь участка"]
-
-    for lag in range(1, 7):
-        features[f"Лаг {lag}"] = grouped_usage.shift(lag)
-
-    for lag in [1, 2, 3]:
-        features[f"Посетители лаг {lag}"] = visitors.shift(lag)
 
     month_number = ordered["Месяц"].dt.month.astype(float)
     features["Месяц sin"] = np.sin(2 * np.pi * month_number / 12)
@@ -278,42 +286,29 @@ def fit_and_predict_month(features, target, train_indices, test_indices):
 @st.cache_data(ttl=MODEL_TTL_SECONDS, show_spinner="Проводим помесячную временную проверку моделей...")
 def calculate_walk_forward_predictions(panel, resources, min_train_months):
     result = panel.sort_values(["id", "Месяц"]).reset_index(drop=True).copy()
-    available_months = pd.DatetimeIndex(sorted(result["Месяц"].dropna().unique()))
     validation_rows = []
 
     for name, config in resources.items():
         usage_column = config["usage"]
         target = pd.to_numeric(result[usage_column], errors="coerce")
-        features = build_feature_matrix(result, usage_column)
+        observed = target.notna() & target.ge(0)
+        groups = list(result.loc[observed].groupby("Месяц", sort=True).groups.values())
         predictions = np.full(len(result), np.nan, dtype=float)
-
-        for month_index in range(min_train_months, len(available_months)):
-            target_month = available_months[month_index]
-            train_mask = (
-                (result["Месяц"] < target_month)
-                & target.notna()
-                & target.ge(0)
-            )
-            test_mask = result["Месяц"].eq(target_month)
-            train_indices = result.index[train_mask]
-            test_indices = result.index[test_mask]
-
-            if len(test_indices) == 0:
-                continue
-            train_months = result.loc[train_indices, "Месяц"].nunique()
-            if train_months < min_train_months or len(train_indices) < max(10, train_months):
-                continue
-
-            try:
-                month_predictions = fit_and_predict_month(
-                    features,
-                    target,
-                    train_indices,
-                    test_indices,
-                )
-                predictions[test_indices] = month_predictions
-            except (ValueError, np.linalg.LinAlgError):
-                continue
+        if len(groups) > min_train_months:
+            features = build_feature_matrix(result, usage_column)
+            ordered_indices = np.concatenate(groups)
+            month_boundaries = np.cumsum([len(group) for group in groups])
+            for month_index in range(min_train_months, len(groups)):
+                train_end = month_boundaries[month_index - 1]
+                if train_end < max(10, month_index):
+                    continue
+                test_indices = groups[month_index]
+                try:
+                    predictions[test_indices] = fit_and_predict_month(
+                        features, target, ordered_indices[:train_end], test_indices,
+                    )
+                except (ValueError, np.linalg.LinAlgError):
+                    continue
 
         prediction_column = f"{name} - прогноз"
         result[prediction_column] = predictions
@@ -384,7 +379,7 @@ def add_anomaly_flags(dataframe, resources, threshold):
 
         excess_usage = (actual - predicted).clip(lower=0)
         potential_saving = (excess_usage * tariff).where(anomaly, 0)
-        potential_saving = potential_saving.where(valid)
+        potential_saving = potential_saving.where(valid & tariff.notna())
 
         result[f"{name} - коэффициент отклонения"] = ratio.where(valid)
         result[f"{name} - аномалия"] = anomaly.fillna(False)
@@ -396,7 +391,7 @@ def add_anomaly_flags(dataframe, resources, threshold):
 
 def format_rubles(value):
     if pd.isna(value):
-        value = 0
+        return "—"
     return f"{value:,.0f} ₽".replace(",", " ")
 
 
@@ -406,20 +401,50 @@ def format_number(value):
     return f"{value:,.2f}".replace(",", " ")
 
 
-if not DATABASE_URL and not DATA_FILE.exists():
-    st.error(f"Файл {DATA_FILE.name} не найден. Положите CSV рядом с dashboard.py или задайте DATABASE_URL.")
+source_choices = {"synthetic": "Синтетические данные", "real": "Данные приложения"}
+if scope[0] in ("all", "region"):
+    st.sidebar.markdown("[Загрузить месячный CSV](/#monthly-import)")
+source = st.sidebar.radio(
+    "Источник данных", list(source_choices),
+    index=1 if st.query_params.get("source") == "real" else 0,
+    format_func=source_choices.__getitem__,
+)
+st.sidebar.button("Обновить данные")
+if source == "synthetic" and not DATABASE_URL and not DATA_FILE.exists():
+    st.warning("Файл синтетических данных не найден. Выберите «Данные приложения» или добавьте исходный CSV.")
     st.stop()
 
 requested_office = st.query_params.get("office")
 try:
-    file_mtime = DATA_FILE.stat().st_mtime if DATA_FILE.exists() else 0.0
-    dataframe, resources = load_data(str(DATA_FILE), file_mtime, DATABASE_URL, scope, requested_office)
-except Exception:
+    dataframe, resources, readings, skipped_dates = load_data(source, scope, requested_office)
+except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
+    logging.exception("Dashboard could not load source %s", source)
     st.error("Не удалось загрузить показатели. Проверьте источник данных и обязательные колонки.")
     st.stop()
 
+if skipped_dates:
+    st.warning(
+        f"Пропущено записей с неподдерживаемой или некорректной датой: {skipped_dates}. "
+        f"Графики поддерживают годы с {MIN_ANALYTICS_YEAR} по {MAX_ANALYTICS_YEAR}."
+    )
+
+if readings:
+    cumulative = [row for row in readings if row["kind"] == "reading"][:100]
+    if cumulative:
+        with st.expander("Накопительные показания (до 100 последних)", expanded=dataframe.empty):
+            st.dataframe([
+                {"Отделение": row["office"], "Счётчик": row["meter_id"],
+                 "Ресурс": RESOURCES[row["resource"]][0], "Дата замера (UTC)": row["measured_at"],
+                 "Показание": f"{row['value']} {RESOURCES[row['resource']][1]}"}
+                for row in cumulative
+            ], hide_index=True)
+
 if dataframe.empty:
-    if requested_office is None:
+    if skipped_dates:
+        st.info("После проверки дат не осталось данных для графиков.")
+    elif readings:
+        st.info("Первое накопительное показание задаёт точку отсчёта. Для расхода нужен следующий замер или запись расхода за период.")
+    elif requested_office is None:
         st.warning("Нет данных для анализа.")
     else:
         st.warning("Отделение недоступно или по нему нет данных.")
@@ -427,7 +452,15 @@ if dataframe.empty:
     st.stop()
 
 if requested_office is not None:
-    st.caption(f"Отделение № {requested_office}")
+    office = dataframe.iloc[0]
+    st.caption(f"Отделение № {requested_office} · {office['Регион']} · {office['Адрес']} · {office['Тип отделения']}")
+    territory = office["Городское или сельское"]
+    status = office["Открытые и закрытые"]
+    st.caption(f"Территория: {LABELS.get(territory, territory)} · Статус: {LABELS.get(status, status)}")
+    if pd.notna(office["Площадь участка"]):
+        st.caption(f"Площадь {office['Площадь участка']:g} м²")
+    if pd.notna(office["Этажей"]):
+        st.caption(f"Этажей: {int(office['Этажей'])}")
     st.markdown("[Открыть доступную статистику](/analytics/)")
 
 with st.sidebar:
@@ -444,20 +477,17 @@ with st.sidebar:
     st.divider()
     st.header("Фильтры сети и объектов")
 
-    regions = sorted(dataframe["Регион"].dropna().unique().tolist())
-    selected_regions = st.multiselect("Регион", regions, default=regions)
+    scope_mask = pd.Series(True, index=dataframe.index)
+    for key, label, _, column in OFFICE_FILTERS:
+        options = sorted(dataframe[column].dropna().unique().tolist())
+        requested = st.query_params.get(key)
+        defaults = options if requested is None else [requested] if requested in options else []
+        selected_options = st.multiselect(
+            label, options, default=defaults, format_func=lambda option: LABELS.get(option, option),
+        )
+        scope_mask &= dataframe[column].isin(selected_options)
 
-    territory_values = sorted(dataframe["Городское или сельское"].dropna().unique().tolist())
-    selected_territories = st.multiselect("Территория", territory_values, default=territory_values)
-
-    status_values = sorted(dataframe["Открытые и закрытые"].dropna().unique().tolist())
-    selected_statuses = st.multiselect("Статус объекта", status_values, default=status_values)
-
-    available_base = dataframe[
-        dataframe["Регион"].isin(selected_regions)
-        & dataframe["Городское или сельское"].isin(selected_territories)
-        & dataframe["Открытые и закрытые"].isin(selected_statuses)
-    ]
+    available_base = dataframe.loc[scope_mask]
     available_ids = sorted(available_base["id"].dropna().unique().tolist())
     selected_ids = []
     if requested_office is None:
@@ -491,11 +521,7 @@ with st.spinner("Рассчитываем прогнозы и выявляем �
         st.error(f"Ошибка расчёта моделей: {error}")
         st.stop()
 
-filtered = analyzed_dataframe[
-    analyzed_dataframe["Регион"].isin(selected_regions)
-    & analyzed_dataframe["Городское или сельское"].isin(selected_territories)
-    & analyzed_dataframe["Открытые и закрытые"].isin(selected_statuses)
-].copy()
+filtered = analyzed_dataframe.loc[scope_mask].copy()
 
 if selected_ids:
     filtered = filtered[filtered["id"].isin(selected_ids)].copy()
@@ -514,14 +540,19 @@ if filtered.empty:
     st.warning("Нет данных по выбранным фильтрам.")
     st.stop()
 
-source_label = "SQL БД" if DATABASE_URL else DATA_FILE.name
+source_label = source_choices[source]
 scope_label = f"{filtered['id'].nunique():,} отделений"
 st.caption(
     f"Источник: {source_label} · Объектов в выборке: {scope_label} · "
     f"Месяцев: {filtered['Месяц'].nunique()} · Порог аномалии: X = {threshold:.1f}"
 )
 
-last_month = filtered["Месяц"].max()
+usage_columns = [config["usage"] for config in resources.values()]
+observed_months = filtered.loc[filtered[usage_columns].notna().any(axis=1), "Месяц"]
+if observed_months.empty:
+    st.warning("За выбранный период нет показаний.")
+    st.stop()
+last_month = observed_months.max()
 latest = filtered[filtered["Месяц"].eq(last_month)].copy()
 any_resource_reading = pd.Series(False, index=latest.index)
 for config in resources.values():
@@ -534,27 +565,30 @@ if latest_with_readings.empty:
 
 latest_office_status = pd.DataFrame(index=latest_with_readings["id"].drop_duplicates())
 latest_office_status.index.name = "id"
-for name in resources:
+evaluated_offices = set()
+for name, config in resources.items():
     anomaly_column = f"{name} - аномалия"
     status = latest_with_readings.groupby("id")[anomaly_column].max()
     latest_office_status = latest_office_status.join(status.rename(name), how="left")
+    evaluated = latest_with_readings[config["usage"]].notna() & latest_with_readings[f"{name} - прогноз"].notna()
+    evaluated_offices.update(latest_with_readings.loc[evaluated, "id"])
 latest_office_status = latest_office_status.fillna(False).astype(bool)
 latest_office_status["Есть аномалия"] = latest_office_status.any(axis=1)
 
 network_anomalies = int(latest_office_status["Есть аномалия"].sum())
 network_offices = int(len(latest_office_status))
-network_anomaly_percent = network_anomalies / network_offices * 100 if network_offices else 0
-network_savings = 0.0
+network_anomaly_percent = f"{network_anomalies / len(evaluated_offices) * 100:.1f}%" if evaluated_offices else "—"
+network_savings = []
 for name, config in resources.items():
     savings_column = f"{name} - потенциальная экономия, ₽"
     resource_latest = latest[latest[config["usage"]].notna()]
-    network_savings += float(resource_latest[savings_column].sum())
+    network_savings.append(resource_latest[savings_column].sum(min_count=1))
 
 metric_columns = st.columns(4)
 metric_columns[0].metric("Отделений с показаниями", f"{network_offices:,}".replace(",", " "))
 metric_columns[1].metric("Отделений с аномалиями", f"{network_anomalies:,}".replace(",", " "))
-metric_columns[2].metric("Доля отделений с аномалиями", f"{network_anomaly_percent:.1f}%")
-metric_columns[3].metric("Потенциальная экономия за месяц", format_rubles(network_savings))
+metric_columns[2].metric("Доля аномалий среди оценённых", network_anomaly_percent)
+metric_columns[3].metric("Потенциальная экономия за месяц", format_rubles(pd.Series(network_savings).sum(min_count=1)))
 
 st.subheader(f"Аномалии по ресурсам — {last_month.strftime('%m.%Y')}")
 st.caption(
@@ -562,87 +596,88 @@ st.caption(
     "Потенциальная экономия считается только для перерасхода: разница между фактом и прогнозом умножается на фактический тариф."
 )
 
-anomaly_tabs = st.tabs(list(resources.keys()))
-for tab, (name, config) in zip(anomaly_tabs, resources.items()):
-    with tab:
-        usage_column = config["usage"]
-        anomaly_column = f"{name} - аномалия"
-        prediction_column = f"{name} - прогноз"
-        ratio_column = f"{name} - коэффициент отклонения"
-        savings_column = f"{name} - потенциальная экономия, ₽"
+name = st.selectbox("Ресурс для анализа аномалий", list(resources))
+config = resources[name]
+usage_column = config["usage"]
+anomaly_column = f"{name} - аномалия"
+prediction_column = f"{name} - прогноз"
+ratio_column = f"{name} - коэффициент отклонения"
+savings_column = f"{name} - потенциальная экономия, ₽"
 
-        resource_data = latest[latest[usage_column].notna()].copy()
-        office_status = resource_data.groupby("id")[anomaly_column].max()
-        anomalous_count = int(office_status.sum())
-        total_count = int(office_status.shape[0])
-        normal_count = total_count - anomalous_count
-        anomaly_percent = anomalous_count / total_count * 100 if total_count else 0
-        savings = float(resource_data[savings_column].sum())
+resource_data = latest[latest[usage_column].notna()].copy()
+evaluated_data = resource_data.loc[resource_data[prediction_column].notna()]
+office_status = evaluated_data.groupby("id")[anomaly_column].max()
+anomalous_count = int(office_status.sum())
+total_count = resource_data["id"].nunique()
+evaluated_count = office_status.size
+normal_count = evaluated_count - anomalous_count
+anomaly_percent = f"{anomalous_count / evaluated_count * 100:.1f}%" if evaluated_count else "—"
+savings = resource_data[savings_column].sum(min_count=1)
 
-        left_metric, middle_metric, right_metric = st.columns(3)
-        left_metric.metric("Всего отделений", f"{total_count:,}".replace(",", " "))
-        middle_metric.metric("Аномальных отделений", f"{anomalous_count:,}".replace(",", " "))
-        right_metric.metric("Доля аномальных", f"{anomaly_percent:.1f}%")
+left_metric, middle_metric, right_metric = st.columns(3)
+left_metric.metric("Всего отделений", f"{total_count:,}".replace(",", " "))
+middle_metric.metric("Аномальных отделений", f"{anomalous_count:,}".replace(",", " "))
+right_metric.metric("Доля аномалий среди оценённых", anomaly_percent)
 
-        if total_count:
-            pie_data = pd.DataFrame({
-                "Статус": ["Аномальные", "Без аномалии"],
-                "Количество отделений": [anomalous_count, normal_count],
-            })
-            figure = px.pie(
-                pie_data,
-                names="Статус",
-                values="Количество отделений",
-                hole=0.58,
-                title=f"Распределение отделений: {name.lower()}",
-                color="Статус",
-                color_discrete_map={
-                    "Аномальные": "#E45756",
-                    "Без аномалии": "#2A9D8F",
-                },
-            )
-            figure.update_traces(
-                textinfo="label+percent",
-                textposition="inside",
-                hovertemplate="%{label}<br>Отделений: %{value}<br>Доля: %{percent}<extra></extra>",
-                insidetextorientation="radial",
-            )
-            figure.update_layout(
-                legend_title="Статус",
-                margin=dict(t=65, b=15, l=15, r=15),
-                height=420,
-            )
-            st.plotly_chart(figure, use_container_width=True)
-        else:
-            st.info("Нет отделений с фактическими показаниями по этому ресурсу.")
+if total_count:
+    pie_data = pd.DataFrame({
+        "Статус": ["Аномальные", "Без аномалии", "Нет прогноза"],
+        "Количество отделений": [anomalous_count, normal_count, total_count - evaluated_count],
+    })
+    figure = px.pie(
+        pie_data,
+        names="Статус",
+        values="Количество отделений",
+        hole=0.58,
+        title=f"Распределение отделений: {name.lower()}",
+        color="Статус",
+        color_discrete_map={
+            "Аномальные": "#E45756",
+            "Без аномалии": "#2A9D8F",
+            "Нет прогноза": "#8A94A6",
+        },
+    )
+    figure.update_traces(
+        textinfo="label+percent",
+        textposition="inside",
+        hovertemplate="%{label}<br>Отделений: %{value}<br>Доля: %{percent}<extra></extra>",
+        insidetextorientation="radial",
+    )
+    figure.update_layout(
+        legend_title="Статус",
+        margin=dict(t=65, b=15, l=15, r=15),
+        height=420,
+    )
+    st.plotly_chart(figure, use_container_width=True)
+else:
+    st.info("Нет отделений с фактическими показаниями по этому ресурсу.")
 
-        st.metric("Расчётная экономия при устранении перерасхода", format_rubles(savings))
+st.metric("Расчётная экономия при устранении перерасхода", format_rubles(savings))
 
-        problem_data = resource_data[resource_data[anomaly_column]].copy()
-        if not problem_data.empty:
-            display_columns = [
-                "id",
-                "Регион",
-                usage_column,
-                prediction_column,
-                ratio_column,
-                savings_column,
-            ]
-            display_data = problem_data[display_columns].rename(columns={
-                "id": "ID отделения",
-                usage_column: "Фактический расход",
-                prediction_column: "Прогноз расхода",
-                ratio_column: "Отклонение, раз",
-                savings_column: "Потенциальная экономия, ₽",
-            }).sort_values("Отклонение, раз", ascending=False)
-            st.dataframe(display_data, use_container_width=True, hide_index=True)
-        else:
-            st.success("Аномальных отделений по этому ресурсу не обнаружено.")
+problem_data = resource_data[resource_data[anomaly_column]].copy()
+if not problem_data.empty:
+    display_columns = [
+        "id",
+        "Регион",
+        usage_column,
+        prediction_column,
+        ratio_column,
+        savings_column,
+    ]
+    display_data = problem_data[display_columns].rename(columns={
+        "id": "ID отделения",
+        usage_column: "Фактический расход",
+        prediction_column: "Прогноз расхода",
+        ratio_column: "Отклонение, раз",
+        savings_column: "Потенциальная экономия, ₽",
+    }).sort_values("Отклонение, раз", ascending=False)
+    st.dataframe(display_data, use_container_width=True, hide_index=True)
+elif resource_data[prediction_column].notna().any():
+    st.success("Среди отделений с прогнозом по этому ресурсу аномалии не обнаружены.")
+else:
+    st.info("Для оценки аномалий пока недостаточно истории.")
 
-monthly = filtered.groupby("Месяц", as_index=False).agg(
-    Площадь=("Площадь участка", "sum"),
-    Посетители=("Кол-во посетителей", "sum"),
-)
+monthly = filtered[["Месяц"]].drop_duplicates()
 
 for name, config in resources.items():
     usage_column = config["usage"]
@@ -659,30 +694,36 @@ for name, config in resources.items():
     )
     monthly = monthly.merge(usage_monthly, on="Месяц", how="left")
     monthly = monthly.merge(cost_monthly, on="Месяц", how="left")
-    monthly[f"{name} - ₽ на м²"] = monthly[name] / monthly["Площадь"].replace(0, np.nan)
-    monthly[f"{name} - ₽ на посетителя"] = monthly[name] / monthly["Посетители"].replace(0, np.nan)
-    monthly[f"{name} - расход на м²"] = monthly[f"{name} — расход"] / monthly["Площадь"].replace(0, np.nan)
-    monthly[f"{name} - расход на посетителя"] = monthly[f"{name} — расход"] / monthly["Посетители"].replace(0, np.nan)
+    for label, numerator in (("₽", cost_column), ("расход", usage_column)):
+        for unit, denominator in (("м²", "Площадь участка"), ("посетителя", "Кол-во посетителей")):
+            paired = filtered.loc[filtered[numerator].notna() & filtered[denominator].gt(0)]
+            sums = paired.groupby("Месяц")[[numerator, denominator]].sum()
+            monthly[f"{name} - {label} на {unit}"] = monthly["Месяц"].map(sums[numerator] / sums[denominator])
 
 monthly = monthly.sort_values("Месяц")
 
+def show_monthly_trend(column, empty_message, *, y_label=None, title=None):
+    points = monthly_value_series(monthly, column)
+    if points.empty:
+        st.info(empty_message)
+        return
+    figure = px.line(points, x="Месяц", y=column, markers=True, title=title)
+    figure.update_layout(
+        xaxis=dict(type="date", tickmode="auto", nticks=10, tickformat="%m.%Y"),
+        yaxis_title=y_label or column,
+    )
+    st.plotly_chart(figure, use_container_width=True)
+
+
+st.subheader("Расход ресурсов по месяцам")
+usage_name = st.selectbox("Ресурс для графика расхода", list(resources))
+show_monthly_trend(f"{usage_name} — расход", "За выбранный период по этому ресурсу нет замеров.")
+
 st.subheader("Динамика стоимости ресурсов")
-cost_tabs = st.tabs(list(resources.keys()))
-for tab, name in zip(cost_tabs, resources.keys()):
-    with tab:
-        figure = px.line(
-            monthly,
-            x="Месяц",
-            y=name,
-            markers=True,
-            title=f"Затраты на ресурс «{name.lower()}»",
-        )
-        figure.update_layout(
-            xaxis_title="Месяц",
-            yaxis_title="Стоимость, ₽",
-            xaxis=dict(tickformat="%b %Y", dtick="M1"),
-        )
-        st.plotly_chart(figure, use_container_width=True)
+st.caption("Суммы рассчитаны по показаниям с известным тарифом. Записи без тарифа в стоимость не входят.")
+cost_name = st.selectbox("Ресурс для графика стоимости", list(resources))
+show_monthly_trend(cost_name, "За выбранный период нет показаний с тарифом.", y_label="Стоимость, ₽",
+                   title=f"Затраты на ресурс «{cost_name.lower()}»")
 
 unit_metrics = (
     [f"{name} - ₽ на м²" for name in resources]
@@ -692,22 +733,8 @@ unit_metrics = (
 )
 
 st.subheader("Удельные показатели по сети")
-unit_tabs = st.tabs(unit_metrics)
-for tab, metric in zip(unit_tabs, unit_metrics):
-    with tab:
-        figure = px.line(
-            monthly,
-            x="Месяц",
-            y=metric,
-            markers=True,
-            title=metric,
-        )
-        figure.update_layout(
-            xaxis_title="Месяц",
-            yaxis_title=metric,
-            xaxis=dict(tickformat="%b %Y", dtick="M1"),
-        )
-        st.plotly_chart(figure, use_container_width=True)
+unit_metric = st.selectbox("Удельный показатель", unit_metrics)
+show_monthly_trend(unit_metric, "За выбранный период нет данных для этого показателя.")
 
 st.divider()
 st.subheader(f"Рейтинг отделений за последний месяц ({last_month.strftime('%m.%Y')})")
@@ -807,7 +834,7 @@ else:
 
 st.subheader("Потенциальная экономия по отделениям")
 saving_columns = [f"{name} - потенциальная экономия, ₽" for name in resources]
-ranked["Итого потенциальная экономия, ₽"] = ranked[saving_columns].sum(axis=1)
+ranked["Итого потенциальная экономия, ₽"] = ranked[saving_columns].sum(axis=1, min_count=1)
 savings_ranking = ranked[
     ["id", "Регион", "Итого потенциальная экономия, ₽"]
 ].sort_values("Итого потенциальная экономия, ₽", ascending=False).head(20)
