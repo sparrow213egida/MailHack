@@ -6,7 +6,7 @@ from pathlib import Path
 from models import JournalEntry, Message, PostOffice, ResourceUsage, User
 
 
-DEFAULT_METRICS_CSV = Path(__file__).resolve().parent / "post_offices_synt_month.csv"
+DEFAULT_METRICS_CSV = Path(__file__).resolve().parent / "synt_df.csv"
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().parent / "instance" / "post_offices.sqlite3"
 
 

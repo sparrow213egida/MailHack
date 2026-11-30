@@ -18,6 +18,3 @@ instance/
 *.sqlite3-*
 *.db
 *.db-*
-
-# Local dashboard dataset
-/src/post_offices_synt_month.csv

@@ -19,6 +19,7 @@ from analytics.analytics_data import (
 )
 from analytics.dashboard_series import add_anomaly_flags, calendar_lags, monthly_value_series
 from analytics.dashboard_views import render_navigation, show_dashboard_table, show_office_values
+from analytics.forecast_section import show_forecast
 from metering.meter_data import OFFICE_TOTAL_METER, RESOURCES
 from catalog.office_filters import LABELS, OFFICE_FILTERS
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
@@ -863,6 +864,11 @@ if source == "synthetic" and not DATABASE_URL and not DATA_FILE.exists():
 requested_office = st.query_params.get("office")
 try:
     dataframe, resources, readings, skipped_dates = load_data(source, scope, requested_office)
+    # Вся сеть нужна только для обучения прогноза. На экран попадают отделения из dataframe.
+    if scope[0] == "all" and requested_office is None:
+        forecast_network = dataframe
+    else:
+        forecast_network = load_data(source, ("all", ""), None)[0]
 except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
     logging.exception("Dashboard could not load source %s", source)
     st.error("Не удалось загрузить показатели. Проверьте источник данных и обязательные колонки.")
@@ -1001,6 +1007,7 @@ if observed_months.empty:
 last_month = observed_months.max()
 if single_office is not None:
     show_office_values(filtered, resources, last_month)
+    show_forecast(forecast_network, resources, filtered["id"])
 
     if identity["role"] == AccessLevel.MANAGER:
         st.divider()
@@ -1215,6 +1222,8 @@ unit_metrics = (
     + [f"{name} - расход на м²" for name in resources]
     + [f"{name} - расход на посетителя" for name in resources]
 )
+
+show_forecast(forecast_network, resources, filtered["id"])
 
 st.subheader("Удельные показатели по сети")
 unit_metric = st.selectbox("Удельный показатель", unit_metrics)
