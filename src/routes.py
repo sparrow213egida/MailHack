@@ -1,16 +1,79 @@
 from urllib.parse import urlencode
 
-from flask import Blueprint, Response, abort, g, redirect, request
+from flask import Blueprint, Response, abort, g, redirect, render_template, request, url_for
 
 from accounts import permissions
 from accounts.access import dashboard_scope
 from analytics import analytics_import
-from catalog import catalog_admin, office_cards
+from catalog import attendance, catalog_admin, office_cards
 from catalog.office_filters import OFFICE_FILTERS
 from metering import meters, tariffs
 from tasks import task_views
 
 api = Blueprint("postal", __name__)
+
+
+CABINET_ERROR_FORMS = {
+    "postal.add_region": ("region", ("name",)),
+    "postal.add_office": ("office", ("office", "region")),
+    "postal.manage_access": ("access", ("username",)),
+    "postal.import_monthly": ("monthly-import", ()),
+}
+ERROR_RETURN_VIEWS = {
+    "postal.journal": ("journal", ("office_id",)),
+    "postal.complete_entry": ("journal", ("office_id",)),
+    "postal.task_calendar": ("task_calendar", ("office_id",)),
+    "postal.office_card": ("office_card", ("office_id",)),
+    "postal.office_attendance": ("office_attendance", ("office_id",)),
+    "postal.delete_office": ("office_card", ("office_id",)),
+    "postal.office_tariffs": ("office_tariffs", ("office_id",)),
+    "postal.resource_usage": ("resource_usage", ("office_id",)),
+    "postal.import_meter_readings": ("resource_usage", ("office_id",)),
+    "postal.meter_reading": ("meter_reading", ("office_id", "reading_id")),
+    "postal.delete_meter_reading": ("meter_reading", ("office_id", "reading_id")),
+    "postal.rollback_meter_reading": ("meter_reading", ("office_id", "reading_id")),
+}
+ERROR_MESSAGES = {
+    400: "Проверьте заполненные поля и повторите действие.",
+    403: "У вашей роли нет доступа к этой странице или действию. Если доступ должен быть, откройте нужный раздел заново из личного кабинета.",
+    404: "Страница или запись не найдена.",
+    409: "Данные уже изменились. Откройте страницу заново и проверьте актуальные значения.",
+    413: "Файл слишком большой для загрузки.",
+}
+
+
+@api.errorhandler(400)
+@api.errorhandler(403)
+@api.errorhandler(404)
+@api.errorhandler(409)
+@api.errorhandler(413)
+def show_request_error(error):
+    custom_message = error.description if error.description != type(error).description else None
+    message = custom_message or ERROR_MESSAGES[error.code]
+    cabinet_form = CABINET_ERROR_FORMS.get(request.endpoint)
+    if cabinet_form and (error.code in (400, 409, 413) or error.code == 403 and custom_message):
+        section, fields = cabinet_form
+        values = {field: request.form.get(field, "") for field in fields} if error.code != 413 else {}
+        return permissions.home(message, section, values), error.code
+
+    if request.method == "POST" and error.code in (400, 409, 413) and request.endpoint in (
+        "postal.resource_usage", "postal.import_meter_readings",
+    ):
+        import_error = request.endpoint == "postal.import_meter_readings"
+        form_values = {} if import_error or error.code == 413 else {
+            field: request.form.get(field, "")
+            for field in ("resource", "kind", "period_start", "measured_at", "value")
+        }
+        return meters.render_meter_journal(
+            request.view_args["office_id"], form_error=message, import_error=import_error,
+            form_values=form_values,
+        ), error.code
+
+    endpoint, keys = ERROR_RETURN_VIEWS.get(request.endpoint, ("choose_office", ()))
+    if error.code in (403, 404):
+        endpoint, keys = "choose_office", ()
+    back_url = url_for(f"postal.{endpoint}", **{key: request.view_args[key] for key in keys})
+    return render_template("request_error.html", message=message, back_url=back_url), error.code
 
 
 @api.route("/profile", methods=["GET", "PATCH"])
@@ -55,6 +118,7 @@ api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, met
 api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
 
 
+api.add_url_rule("/offices/<office_id>/attendance", view_func=attendance.office_attendance, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/tariffs", view_func=tariffs.office_tariffs, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage", view_func=meters.resource_usage, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage/import", view_func=meters.import_meter_readings, methods=["POST"])

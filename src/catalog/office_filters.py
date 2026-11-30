@@ -1,5 +1,11 @@
 """Shared catalog attributes used by the office list and dashboards."""
 
+OFFICE_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"
+OFFICE_ID_HELP = (
+    "От 1 до 64 символов. Первый символ — латинская буква или цифра. "
+    "Дальше можно использовать латинские буквы, цифры, дефис и подчёркивание."
+)
+
 TERRITORIES = {"город": "Город", "село": "Сельская местность"}
 OFFICE_STATUSES = {"открытое": "Открытое", "закрытое": "Закрытое"}
 OFFICE_FILTERS = (

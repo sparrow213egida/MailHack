@@ -28,7 +28,9 @@ def import_monthly():
         office_regions, entries = parse_monthly_csv(content)
     except UnicodeError:
         abort(400, "CSV должен быть в UTF-8.")
-    except (ValueError, csv.Error) as error:
+    except csv.Error:
+        abort(400, "Не удалось прочитать CSV. Проверьте разделители и кавычки по примеру файла.")
+    except ValueError as error:
         abort(400, str(error))
 
     conn = get_db()

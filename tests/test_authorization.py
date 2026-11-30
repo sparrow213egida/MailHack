@@ -52,6 +52,74 @@ class AuthorizationTests(unittest.TestCase):
     def grant(self, actor, target, role, **scope):
         return self.post(actor, "/access", username=target, role=role, **scope)
 
+    def test_monthly_example_and_inline_form_errors(self):
+        admin = self.clients["admin"]
+        cabinet = admin.get("/").get_data(as_text=True)
+        self.assertIn("Скачать пример CSV", cabinet)
+        sample_url = "/static/monthly-data-example.csv"
+        self.assertIn(sample_url, cabinet)
+        with admin.get(sample_url) as sample:
+            self.assertEqual(sample.status_code, 200)
+            self.assertEqual(self.post("admin", "/dashboard/import",
+                                       file=(BytesIO(sample.data), "example.csv")), 200)
+
+        invalid_csv = "id;Дата замера;Регион;Кол-во газа\nOFF-0101;31.02.2026;Пример региона;2\n".encode()
+        response = admin.post("/dashboard/import", data={
+            "csrf": self.tokens["admin"], "file": (BytesIO(invalid_csv), "invalid.csv"),
+        })
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Строка 2. Укажите дату замера", page)
+        self.assertIn("Скачать пример CSV", page)
+
+        response = admin.post("/access/offices", data={
+            "csrf": self.tokens["admin"], "office": "Отделение 1", "region": "north",
+        })
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Проверьте ID отделения", page)
+        self.assertIn('value="Отделение 1"', page)
+
+        employee = self.clients["employee"]
+        response = employee.post("/offices/OFF-0001/usage", data={
+            "csrf": self.tokens["employee"], "resource": "gas", "kind": "consumption",
+            "value": "123.45", "measured_at": "31.02.2026 10:00:00",
+        })
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Накопительное показание", page)
+        self.assertIn('value="123.45"', page)
+
+    def test_office_attendance_requires_full_month_and_preserves_zero(self):
+        office = "OFF-0001"
+        url = f"/offices/{office}/attendance"
+        employee = self.clients["employee"]
+        regional = self.clients["regional"]
+        sample = (
+            "id;Дата замера;Регион;Кол-во газа;Стоимость газа в регионе;Кол-во посетителей\n"
+            "OFF-0001;2026-02-28;north;10;5;50\n"
+        ).encode()
+        self.assertEqual(self.post("admin", "/dashboard/import", file=(BytesIO(sample), "monthly.csv")), 200)
+
+        def visitor_total():
+            with closing(connect(self.path)) as conn:
+                return real_data_rows(conn, {office}, [])[0]["Кол-во посетителей"]
+
+        first = {"start_date": "2026-02-01", "end_date": "2026-02-14", "visitor_count": "0"}
+        last = {"start_date": "2026-02-15", "end_date": "2026-02-28", "visitor_count": "0"}
+        self.assertEqual(regional.get(url).status_code, 200)
+        self.assertEqual(self.post("regional", url, **first), 403)
+        self.assertEqual(employee.get("/offices/002/attendance").status_code, 403)
+        self.assertEqual(self.post("employee", url, **{**first, "end_date": "2026-03-01"}), 400)
+        self.assertEqual(self.post("employee", url, **first), 303)
+        self.assertEqual(visitor_total(), 50)
+        self.assertEqual(self.post("employee", url, **{**last, "start_date": "2026-02-14"}), 409)
+        self.assertEqual(self.post("employee", url, **last), 303)
+        self.assertEqual(visitor_total(), 0)
+        self.assertEqual(self.post("employee", url, **{**last, "visitor_count": "12"}), 303)
+        self.assertEqual(visitor_total(), 12)
+        self.assertIn("15.02.2026", employee.get(url).get_data(as_text=True))
+
     def test_scopes_and_delegation(self):
         self.assertEqual(self.app.test_client().get("/internal/dashboard-access").status_code, 401)
         expected = {"admin": ("all", ""), "regional": ("region", "north"),
@@ -272,7 +340,23 @@ class AuthorizationTests(unittest.TestCase):
                 return {row["Дата замера"]: (row["Кол-во газа"], row["Стоимость газа в регионе"])
                         for row in real_data_rows(conn, scoped, active_meter_rows(conn, scoped))}
 
+        self.assertEqual(values(), {"2026-01-01": (120, 9.25), "2026-02-01": (15, 9.25)})
+        february = {**january, "month": "2026-02"}
+        manager = self.clients["manager"]
+        saved = manager.post(url, data={
+            **february, "action": "save", "rate": "10", "csrf": self.tokens["manager"],
+        }, follow_redirects=True)
+        self.assertEqual(saved.status_code, 200)
+        self.assertIn("Тариф 10 ₽ за м³ сохранён", saved.get_data(as_text=True))
+        self.assertEqual(values(), {"2026-01-01": (120, 9.25), "2026-02-01": (15, 10)})
+        self.assertEqual(self.post("manager", url, **february, action="delete"), 303)
+        self.assertEqual(values()["2026-02-01"], (15, 9.25))
+        self.assertEqual(self.post("manager", url, **february, action="reset"), 303)
         self.assertEqual(values(), {"2026-01-01": (120, 9.25), "2026-02-01": (15, 8)})
+        picker = manager.get(url, query_string={"year": "2026", "month_number": "02"})
+        self.assertEqual(picker.status_code, 200)
+        self.assertIn("Февраль 2026", picker.get_data(as_text=True))
+        self.assertEqual(manager.get(url, query_string={"year": "-----", "month_number": "02"}).status_code, 400)
         page = self.clients["manager"].get(url, query_string={"month": "2026-01"})
         self.assertIn(b'value="9.25"', page.data)
         self.assertIn(b'value="reset"', page.data)

@@ -109,10 +109,14 @@ def resource_usage(office_id):
     page = page_number()
     if page is None:
         abort(400, "Некорректный номер страницы.")
-    archived = request.args.get("archived") == "1"
-    rows = list_rows(conn, office_id, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE, archived=archived)
+    return render_meter_journal(office_id, page, archived=request.args.get("archived") == "1")
+
+
+def render_meter_journal(office_id, page=1, archived=False, form_error=None, import_error=False, form_values=None):
+    rows = list_rows(get_db(), office_id, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE, archived=archived)
     return render_template("meters.html", **display_context(office_id), rows=rows[:PAGE_SIZE],
-                           page=page, has_next=len(rows) > PAGE_SIZE, archived=archived)
+                           page=page, has_next=len(rows) > PAGE_SIZE, archived=archived,
+                           form_error=form_error, import_error=import_error, form_values=form_values or {})
 
 
 def check_revision(current):

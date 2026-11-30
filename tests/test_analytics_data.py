@@ -11,6 +11,26 @@ from database import init_db
 
 
 class AnalyticsDataTests(unittest.TestCase):
+    def test_existing_tariffs_are_preserved_by_migration(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            init_db(conn)
+            conn.execute("DROP TABLE office_tariffs")
+            conn.execute("""CREATE TABLE office_tariffs (
+                office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                month TEXT NOT NULL, resource TEXT NOT NULL, rate TEXT NOT NULL,
+                PRIMARY KEY (office, month, resource)
+            )""")
+            conn.execute("INSERT INTO access_offices VALUES ('A', 'north')")
+            conn.execute("INSERT INTO office_tariffs VALUES ('A', '2026-01-01', 'gas', '9.25')")
+            conn.execute("PRAGMA user_version = 8")
+            conn.commit()
+            init_db(conn)
+            self.assertEqual(conn.execute("SELECT rate FROM office_tariffs").fetchone()["rate"], "9.25")
+            conn.execute("INSERT INTO office_tariffs VALUES ('A', '2026-02-01', 'gas', NULL)")
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+
     def test_original_csv_format(self):
         sample = (
             "id,Дата замера,Регион,Кол-во газа,Стоимость газа в регионе,Площадь участка\n"
