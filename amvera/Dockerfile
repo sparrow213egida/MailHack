@@ -13,7 +13,9 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY amvera/requirements.txt amvera-requirements.txt
+RUN python -m pip install --no-cache-dir --timeout 30 --index-url https://pypi.org/simple \
+    -r requirements.txt -r amvera-requirements.txt
 COPY src/ .
 COPY dashboard-proxy.conf /etc/nginx/mailhack.conf
 COPY amvera/nginx.conf /etc/nginx/mailhack-main.conf
