@@ -5,8 +5,10 @@ from io import BytesIO
 
 from PIL import Image
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -51,6 +53,183 @@ class AuthorizationTests(unittest.TestCase):
 
     def grant(self, actor, target, role, **scope):
         return self.post(actor, "/access", username=target, role=role, **scope)
+
+    def test_reopening_a_task_requires_permission_and_the_current_completion(self):
+        office = "/offices/OFF-0001"
+        employee = self.clients["employee"]
+        self.assertEqual(self.post(
+            "manager", office + "/journal", title="Проверить показания", description="Сверить журнал",
+            first_at="2026-12-01T18:00",
+        ), 303)
+        with closing(connect(self.path)) as conn:
+            task_id = conn.execute("SELECT id FROM tasks WHERE title='Проверить показания'").fetchone()[0]
+        task_url = f"{office}/journal/{task_id}"
+        with patch("tasks.reminders.now", return_value=datetime(2026, 12, 1, 12)):
+            self.assertEqual(self.post("employee", task_url + "/complete"), 303)
+            history = employee.get("/inbox?view=completed").get_data(as_text=True)
+            version = re.search(r'name="expected_completed_at" value="([^"]+)"', history)[1]
+            self.assertIn("Отменить выполнение", history)
+            self.assertEqual(self.post(
+                "facilities", task_url + "/reopen", expected_completed_at=version,
+            ), 403)
+            response = employee.post(task_url + "/reopen", data={
+                "csrf": self.tokens["employee"], "expected_completed_at": version, "return_to": "completed",
+            })
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["Location"], "/inbox?view=completed")
+            self.assertNotIn("Проверить показания", employee.get("/inbox?view=completed").get_data(as_text=True))
+            self.assertIn("Проверить показания", employee.get("/inbox").get_data(as_text=True))
+            self.assertEqual(self.post("employee", task_url + "/complete"), 303)
+            self.assertEqual(self.post(
+                "manager", task_url + "/reopen", expected_completed_at=version,
+            ), 409)
+            self.assertIn("Проверить показания", employee.get("/inbox?view=completed").get_data(as_text=True))
+
+    def test_reminder_badge_only_clears_the_current_items_seen_by_that_user(self):
+        office = "/offices/OFF-0001"
+        status_url = "/inbox/notifications"
+        manager = self.clients["manager"]
+        employee = self.clients["employee"]
+        with patch("tasks.reminders.now", return_value=datetime(2026, 12, 1, 12)):
+            self.assertEqual(self.post(
+                "manager", office + "/journal", description="Первая задача", first_at="2026-12-01T18:00",
+            ), 303)
+            self.assertEqual(manager.get(status_url).json, {"unread": True})
+            self.assertIn('aria-label="Мои задачи, есть новые уведомления"', manager.get("/").get_data(as_text=True))
+            completed = manager.get("/inbox?view=completed").get_data(as_text=True)
+            self.assertNotIn("data-reminder-key", completed)
+            current = manager.get("/inbox").get_data(as_text=True)
+            first_key, = re.findall(r'data-reminder-key="([^"]+)"', current)
+            self.assertEqual(manager.get(status_url).json, {"unread": True})
+            self.assertEqual(manager.post(status_url, data={"key": first_key}).status_code, 403)
+
+            self.assertEqual(self.post(
+                "manager", office + "/journal", description="Вторая задача", first_at="2026-12-02T18:00",
+            ), 303)
+            self.assertEqual(manager.post(status_url, data={
+                "csrf": self.tokens["manager"], "key": first_key,
+            }).json, {"unread": True})
+            current = manager.get("/inbox").get_data(as_text=True)
+            keys = re.findall(r'data-reminder-key="([^"]+)"', current)
+            self.assertEqual(len(keys), 2)
+            self.assertEqual(manager.post(status_url, data={
+                "csrf": self.tokens["manager"], "key": keys,
+            }).json, {"unread": False})
+            self.assertEqual(employee.get(status_url).json, {"unread": True})
+            self.assertNotIn('aria-label="Мои задачи, есть новые уведомления"', manager.get("/").get_data(as_text=True))
+            self.assertIn("Первая задача", manager.get("/inbox").get_data(as_text=True))
+
+    def test_device_work_uses_the_shared_calendar_and_completion(self):
+        office = "/offices/OFF-0001"
+        devices = office + "/devices"
+        manager = self.clients["manager"]
+        response = manager.post(devices, data={
+            "csrf": self.tokens["manager"], "name": "Счётчик Э-042",
+            "inventory_number": "Э-042", "location": "Щитовая",
+            "parameters": "Модель: Меркурий 230\nМощность: 2 кВт",
+        })
+        self.assertEqual(response.status_code, 303)
+        device_url = response.headers["Location"]
+        self.assertIn('placeholder="С учётной наклейки', manager.get(devices).get_data(as_text=True))
+        self.assertIn("Мощность", manager.get(device_url).get_data(as_text=True))
+        self.assertEqual(self.clients["other"].get(device_url).status_code, 403)
+        self.assertEqual(self.post("employee", devices, name="Чужой прибор"), 403)
+        self.assertEqual(self.post(
+            "manager", device_url + "/work", title="Осмотреть счётчик",
+            first_at="2026-12-28T10:00", unit="months",
+        ), 303)
+        with closing(connect(self.path)) as conn:
+            task_id = conn.execute("SELECT task_id FROM device_tasks").fetchone()[0]
+        complete_url = f"{office}/journal/{task_id}/complete"
+        self.assertIn("Осмотреть счётчик", manager.get(
+            office + "/calendar?date=2026-12-28",
+        ).get_data(as_text=True))
+        self.assertEqual(self.post("employee", complete_url, occurrence_at="2026-12-28T10:00"), 403)
+        self.assertEqual(self.post("regional", complete_url, occurrence_at="2026-12-28T10:00"), 403)
+        with patch("tasks.reminders.now", return_value=datetime(2026, 12, 29, 12)):
+            facilities = self.clients["facilities"]
+            for client in (manager, facilities):
+                self.assertIn("Осмотреть счётчик", client.get("/inbox").get_data(as_text=True))
+            self.assertNotIn("Осмотреть счётчик", self.clients["employee"].get("/inbox").get_data(as_text=True))
+            response = facilities.post(complete_url, data={
+                "csrf": self.tokens["facilities"], "occurrence_at": "2026-12-28T10:00",
+                "return_to": "inbox",
+            })
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["Location"], "/inbox")
+            for client in (manager, facilities):
+                self.assertNotIn("Осмотреть счётчик", client.get("/inbox").get_data(as_text=True))
+                completed = client.get("/inbox?view=completed").get_data(as_text=True)
+                self.assertIn("Осмотреть счётчик", completed)
+                self.assertIn("Выполнил: facilities", completed)
+                self.assertIn("28.12.2026 10:00", completed)
+                self.assertNotIn("28.01.2027", completed)
+            self.assertNotIn("Осмотреть счётчик", self.clients["employee"].get(
+                "/inbox?view=completed",
+            ).get_data(as_text=True))
+        journal = manager.get(office + "/journal?date=2026-12-28").get_data(as_text=True)
+        self.assertIn("facilities", journal)
+        with closing(connect(self.path)) as conn:
+            self.assertIsNotNone(conn.execute(
+                "SELECT completed_at FROM task_occurrence_completions WHERE task_id=?", (task_id,),
+            ).fetchone()[0])
+        self.assertIn("Осмотреть счётчик", manager.get(
+            office + "/calendar?date=2027-01-28",
+        ).get_data(as_text=True))
+        with closing(connect(self.path)) as conn:
+            completed_at = conn.execute(
+                "SELECT completed_at FROM task_occurrence_completions WHERE task_id=?", (task_id,),
+            ).fetchone()[0]
+        self.assertEqual(self.post("facilities", complete_url, occurrence_at="2027-01-28T10:00"), 303)
+        reopen_url = f"{office}/journal/{task_id}/reopen"
+        self.assertIn("Отменить выполнение", journal)
+        self.assertEqual(self.post("manager", reopen_url, occurrence_at="2026-12-28T10:00",
+                                   expected_completed_at=completed_at), 303)
+        with closing(connect(self.path)) as conn:
+            remaining = conn.execute(
+                "SELECT occurrence_at FROM task_occurrence_completions WHERE task_id=?", (task_id,),
+            ).fetchall()
+            self.assertEqual([row["occurrence_at"] for row in remaining], ["2027-01-28T10:00"])
+        self.assertEqual(self.post("admin", office + "/delete", confirm="yes"), 303)
+
+    def test_personal_and_monthly_reminders_follow_assignments_and_actual_records(self):
+        office = "/offices/OFF-0001"
+        with closing(connect(self.path)) as conn, conn:
+            conn.execute("UPDATE office_reporting_start SET first_month='2026-12-01'")
+        self.assertEqual(self.post(
+            "manager", office + "/journal", title="Личная задача", description="Описание",
+            assignee=str(self.ids["employee"]), first_at="2026-12-29T18:00",
+        ), 303)
+        employee = self.clients["employee"]
+        with patch("tasks.reminders.now", return_value=datetime(2026, 12, 29, 12)):
+            page = employee.get("/inbox").get_data(as_text=True)
+            for text in ("Личная задача", "Сдать показания счётчиков", "Внести посещаемость"):
+                self.assertIn(text, page)
+            self.assertNotIn("Личная задача", self.clients["facilities"].get("/inbox").get_data(as_text=True))
+            self.assertNotIn("Внести посещаемость", self.clients["other"].get("/inbox").get_data(as_text=True))
+            self.assertNotIn("Личная задача", employee.get("/inbox?view=completed").get_data(as_text=True))
+            with closing(connect(self.path)) as conn:
+                task_id = conn.execute("SELECT id FROM tasks WHERE title='Личная задача'").fetchone()[0]
+            self.assertEqual(self.post("employee", f"{office}/journal/{task_id}/complete"), 303)
+            self.assertEqual(self.post(
+                "employee", office + "/usage", resource="gas", kind="reading",
+                value="123.45", measured_at="28.12.2026 10:00:00",
+            ), 303)
+            self.assertEqual(self.post(
+                "employee", office + "/attendance", start_date="2026-12-01",
+                end_date="2026-12-20", visitor_count=0,
+            ), 303)
+            page = employee.get("/inbox").get_data(as_text=True)
+            self.assertNotIn("Сдать показания счётчиков", page)
+            self.assertIn("Внести посещаемость", page)
+            self.assertEqual(self.post(
+                "employee", office + "/attendance", start_date="2026-12-21",
+                end_date="2026-12-31", visitor_count=0,
+            ), 303)
+            self.assertNotIn("Внести посещаемость", employee.get("/inbox").get_data(as_text=True))
+            completed = employee.get("/inbox?view=completed").get_data(as_text=True)
+            for text in ("Личная задача", "Показания счётчиков", "Посещаемость", "Данные внесены"):
+                self.assertIn(text, completed)
 
     def test_monthly_example_and_inline_form_errors(self):
         admin = self.clients["admin"]

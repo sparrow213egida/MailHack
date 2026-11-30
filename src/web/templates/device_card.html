@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ device.name }} · {{ office_id }}{% endblock %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_devices', office_id=office_id) }}">Приборы отделения № {{ office_id }}</a></p>
+<header class="page-intro">
+<h1>{{ device.name }}</h1>
+</header>
+{% if device.inventory_number or device.location or device.parameters %}
+<section class="panel">
+<h2>Характеристики</h2>
+<dl class="facts">
+{% if device.inventory_number %}<dt>Инвентарный номер</dt><dd>{{ device.inventory_number }}</dd>{% endif %}
+{% if device.location %}<dt>Место установки</dt><dd>{{ device.location }}</dd>{% endif %}
+{% for name, value in device.parameters.items() %}
+<dt>{{ name }}</dt><dd>{{ value }}</dd>
+{% endfor %}
+</dl>
+</section>
+{% endif %}
+<section class="panel">
+<h2>Работы по прибору</h2>
+{% if works %}
+<ul class="list-cards">
+{% for work in works %}
+<li>
+  <a href="{{ url_for('postal.journal', office_id=office_id, date=work.first_at[:10], _anchor='task-' ~ work.id) }}"><strong>{{ work.title }}</strong></a>
+  <p class="item-meta">{{ work.assigned_name or 'Служба эксплуатации' }} · {{ work.first_at[8:10] }}.{{ work.first_at[5:7] }}.{{ work.first_at[:4] }} {{ work.first_at[11:] }} МСК{% if work.unit %} · интервал {{ work.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[work.unit] }}{% endif %}</p>
+</li>
+{% endfor %}
+</ul>
+{% else %}<p>Работ по прибору пока нет.</p>{% endif %}
+</section>
+{% if can_edit %}
+<section class="panel">
+<h2>Запланировать работу</h2>
+<form method="post" action="{{ url_for('postal.add_device_work', office_id=office_id, device_id=device.id) }}">
+  <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+  <label>Название работы <input name="title" maxlength="120" required placeholder="Например, «Осмотреть счётчик»"></label>
+  <label>Описание <textarea name="description" maxlength="2000" placeholder="Например, «Проверить пломбу и состояние корпуса»"></textarea></label>
+  <label>Исполнитель
+    <select name="assignee">
+      <option value="">Служба эксплуатации</option>
+      {% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="form-grid">
+    <label>Срок или первое исполнение (МСК) <input name="first_at" type="datetime-local" required></label>
+    <label>Повторение <select name="unit"><option value="">Разовая работа</option>{% for unit, label in units.items() %}<option value="{{ unit }}">{{ label }}</option>{% endfor %}</select></label>
+    <label>Интервал повтора (по умолчанию 1)
+      <input name="interval" type="number" placeholder="Например, 2 для повтора раз в два месяца" min="1" max="9999">
+    </label>
+  </div>
+  <button class="button-primary">Запланировать</button>
+</form>
+</section>
+<details class="panel">
+<summary>Редактировать прибор</summary>
+<form method="post">
+  {% include "_device_fields.html" %}
+  <button class="button-primary">Сохранить прибор</button>
+</form>
+</details>
+{% endif %}
+{% endblock %}

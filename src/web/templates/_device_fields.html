@@ -1,0 +1,15 @@
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<label>Название
+  <input name="name" required maxlength="120" placeholder="Например, электросчётчик в щитовой" value="{{ device.name | default('') }}">
+</label>
+<div class="form-grid">
+  <label>Инвентарный номер (если есть)
+    <input name="inventory_number" maxlength="64" placeholder="С учётной наклейки, например ИНВ-0042" value="{{ device.inventory_number | default('') }}">
+  </label>
+  <label>Место установки
+    <input name="location" maxlength="200" placeholder="Например, щитовая на 1-м этаже" value="{{ device.location | default('') }}">
+  </label>
+</div>
+<label>Дополнительные параметры
+  <textarea name="parameters" maxlength="4096" placeholder="По одному параметру на строку&#10;Модель: Меркурий 230&#10;Серийный номер: 784512">{% for name, value in (device.parameters | default({})).items() %}{{ name }}: {{ value }}{% if not loop.last %}{{ '\n' }}{% endif %}{% endfor %}</textarea>
+</label>
