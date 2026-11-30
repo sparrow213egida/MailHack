@@ -5,19 +5,22 @@
 {{ row.value }} {{ resources[row.resource][1] }}
 {% endmacro %}
 {% block content %}
-<p><a href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания отделения</a></p>
+<p class="eyebrow"><a href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания отделения</a></p>
+<header class="page-intro">
 <h1>Запись № {{ current.id }}</h1>
-<p>{{ describe(current) }}</p>
+<p class="muted">{{ describe(current) }}</p>
+</header>
 {% if current.deleted %}
-<p>Запись в архиве. Руководитель может восстановить её из истории.</p>
+<p class="notice notice-neutral">Запись в архиве. Руководитель может восстановить её из истории.</p>
 <p><a href="{{ url_for('postal.resource_usage', office_id=office_id, archived=1) }}">Архив показаний</a></p>
 {% elif can_write %}
+<div class="stack">
 <details><summary>Редактировать</summary>
 <form method="post">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <input type="hidden" name="revision" value="{{ current.revision }}">
 {% include "_meter_fields.html" %}
-<button>Сохранить изменения</button>
+<button class="button-primary">Сохранить изменения</button>
 </form>
 </details>
 <details><summary>Удалить запись</summary>
@@ -25,15 +28,17 @@
 <form method="post" action="{{ url_for('postal.delete_meter_reading', office_id=office_id, reading_id=current.id) }}">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <input type="hidden" name="revision" value="{{ current.revision }}">
-<button>Переместить в архив</button>
+<button class="button-danger">Переместить в архив</button>
 </form>
 </details>
+</div>
 {% endif %}
+<section class="journal">
 <h2>История изменений</h2>
 {% for row in history %}
 <article>
 <h3>Версия {{ row.revision }} · {{ row.username }}</h3>
-<p>{{ row.changed_at|meter_datetime }} UTC ·
+<p class="item-meta">{{ row.changed_at|meter_datetime }} UTC ·
 {% set deleted = row.after.deleted %}
 {% set restored = not deleted and row.before and row.before.deleted %}
 {% if deleted %}Удаление
@@ -51,6 +56,7 @@
 <button>Восстановить версию {{ row.revision }}</button>
 </form>
 {% endif %}
-</article><hr>
+</article>
 {% endfor %}
+</section>
 {% endblock %}

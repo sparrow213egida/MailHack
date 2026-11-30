@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% set heading = "Регистрация" if registering else "Вход" %}
 {% block title %}{{ heading }} · MailHack{% endblock %}
+{% block layout %}layout-narrow{% endblock %}
 {% block content %}
+<section class="panel auth-panel">
 <h1>{{ heading }}</h1>
 {% if registered %}
-<dialog open aria-labelledby="registration-title">
+<dialog class="notice notice-success" open aria-labelledby="registration-title">
   <h2 id="registration-title">Аккаунт создан</h2>
   <p>Теперь можно войти с вашим логином и паролем.</p>
   <form method="dialog"><button autofocus>Понятно</button></form>
@@ -18,11 +20,18 @@
   <div class="password-row">
     <input type="password" id="password" name="password" maxlength="256" required
       {% if registering %}minlength="12" pattern="(?=.*\p{L})(?=.*\p{Nd})(?=.*[\p{P}\p{S}]).*" aria-describedby="password-help" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}>
-    <button type="button" id="toggle-password" hidden aria-label="Показать пароль" aria-controls="password" aria-pressed="false" title="Показать пароль">👁</button>
+    <button type="button" id="toggle-password" hidden aria-label="Показать пароль" aria-controls="password" aria-pressed="false" title="Показать пароль">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/>
+        <circle cx="12" cy="12" r="2.5"/>
+        <path class="password-slash" d="M4 4l16 16"/>
+      </svg>
+    </button>
   </div>
   {% if registering %}<small id="password-help">От 12 до 256 символов. Включите хотя бы одну букву, цифру и спецсимвол, например ! или #.</small>{% endif %}
-  <button>{{ "Зарегистрироваться" if registering else "Войти" }}</button>
+  <button class="button-primary">{{ "Зарегистрироваться" if registering else "Войти" }}</button>
 </form>
 <script src="{{ url_for('static', filename='password.js') }}" defer></script>
 <p><a href="{{ url_for('auth.login' if registering else 'auth.register') }}">{{ "Перейти ко входу" if registering else "Создать аккаунт" }}</a></p>
+</section>
 {% endblock %}

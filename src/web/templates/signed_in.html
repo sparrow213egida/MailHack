@@ -1,39 +1,54 @@
 {% extends "base.html" %}
+{% block layout %}layout-workspace{% endblock %}
 {% block content %}
+<header class="page-intro">
 <h1>Личный кабинет</h1>
-<p>{{ actor.username }}{% if actor.role is not none %} · {{ roles[actor.role] }}{% endif %}</p>
+<p class="muted">{{ actor.username }}{% if actor.role is not none %} · {{ roles[actor.role] }}{% endif %}</p>
 {% if actor.role is none %}
+<section class="notice notice-neutral">
 <p>Доступ пока не назначен.</p>
 <p>Для роли регионального менеджера сообщите свой логин администратору. Эту роль назначает только администратор.</p>
 <p>За ролью руководителя обратитесь к региональному менеджеру или администратору. За ролью сотрудника или службы эксплуатации можно обратиться и к руководителю отделения.</p>
+</section>
 {% endif %}
-{% if can_view %}<p><a href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
+{% if can_view %}<p><a class="button button-primary" href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
+</header>
+<div class="workspace-grid">
 {% if offices or catalog_regions %}
-<details {% if selected %}open{% endif %}><summary>Отделения ({{ matching_offices|length }})</summary>
+<details class="details-catalog" {% if selected %}open{% endif %}><summary>Отделения ({{ matching_offices|length }})</summary>
 <form method="get" action="{{ url_for('postal.choose_office') }}">
+<div class="filter-grid">
 {% for key, label, values in filters %}
 <label>{{ label }} <select name="{{ key }}">
 <option value="">Все</option>
 {% for value in values %}<option value="{{ value }}" {% if value == selected.get(key) %}selected{% endif %}>{{ labels.get(value, value) }}</option>{% endfor %}
 </select></label>
 {% endfor %}
+</div>
 <button>Применить фильтры</button>
 </form>
 {% if can_view and selected %}<p><a href="{{ url_for('postal.network_dashboard', **selected) }}">Открыть статистику с этими фильтрами</a></p>{% endif %}
-<ul>{% for item in matching_offices %}<li>{{ item.region }} · № {{ item.office }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.office_type %} · {{ item.office_type }}{% endif %}{% if item.territory %} · {{ labels.get(item.territory, item.territory) }}{% endif %}{% if item.status %} · {{ labels.get(item.status, item.status) }}{% endif %} —
-<a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a> ·
-<a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a> ·
+<ul class="list-cards">{% for item in matching_offices %}<li>
+<strong>№ {{ item.office }}</strong>
+<p class="item-meta">{{ item.region }}{% if item.address %} · {{ item.address }}{% endif %}{% if item.office_type %} · {{ item.office_type }}{% endif %}{% if item.territory %} · {{ labels.get(item.territory, item.territory) }}{% endif %}{% if item.status %} · {{ labels.get(item.status, item.status) }}{% endif %}</p>
+<nav class="actions" aria-label="Отделение № {{ item.office }}">
+<a href="{{ url_for('postal.office_card', office_id=item.office) }}">Карточка</a>
+<a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a>
 <a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
-{% if can_view %} · <a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
-</li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>
+{% if can_view %}<a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
+</nav></li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>
 {% endif %}
+{% if delegates or actor.role in (3, 4) %}
+<aside class="stack" aria-label="Управление отделениями и доступом">
 {% if actor.role == 4 %}
+<section class="panel">
 <h2>Добавить регион</h2>
 <form method="post" action="{{ url_for('postal.add_region') }}">
 <input type="hidden" name="csrf" value="{{ actor.csrf }}">
 <label>Название региона <input name="name" required maxlength="128"></label>
 <button>Добавить регион</button>
 </form>
+</section>
 {% if catalog_regions %}
 <details><summary>Удалить регион</summary>
 <form method="get" action="{{ url_for('postal.delete_region') }}">
@@ -41,10 +56,11 @@
 <option value="">Выберите регион</option>
 {% for name in catalog_regions %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
 </select></label>
-<button>Перейти к подтверждению</button>
+<button class="button-danger">Перейти к подтверждению</button>
 </form>
 </details>
 {% endif %}
+<section class="panel">
 <h2 id="add-office">Добавить отделение</h2>
 {% if selected.region in catalog_regions and not matching_offices %}
 <p>Регион «{{ selected.region }}» есть в справочнике. По текущим фильтрам отделений пока нет.</p>
@@ -56,6 +72,7 @@
 <datalist id="registered-regions">{% for name in catalog_regions %}<option value="{{ name }}">{% endfor %}</datalist>
 <button>Добавить отделение</button>
 </form>
+</section>
 {% endif %}
 {% if actor.role in (3, 4) %}
 <details id="monthly-import" open><summary>Загрузить месячные данные для дашборда</summary>
@@ -69,6 +86,7 @@
 </details>
 {% endif %}
 {% if delegates %}
+<section class="panel">
 <h2>Права пользователей</h2>
 <form method="post" action="{{ url_for('postal.manage_access') }}">
 <input type="hidden" name="csrf" value="{{ actor.csrf }}">
@@ -93,9 +111,13 @@
 </select></label>
 {% endif %}
 <script src="{{ url_for('static', filename='access-form.js') }}" defer></script>
-<button>Сохранить права</button>
+<button class="button-primary">Сохранить права</button>
 </form>
+</section>
 {% endif %}
+</aside>
+{% endif %}
+</div>
 <hr>
 <form method="post" action="{{ url_for('auth.logout') }}">
 <input type="hidden" name="csrf" value="{{ actor.csrf }}">
