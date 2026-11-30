@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
+<header class="page-intro">
+<h1>Тарифы отделения № {{ office_id }}</h1>
+<p>Тариф действует для выбранного ресурса и месяца. Ручной тариф используется в статистике «Данные приложения» вместо тарифа из CSV.</p>
+{% if can_view_dashboard %}
+<a class="button" href="{{ url_for('postal.office_dashboard', office_id=office_id, source='real') }}">Статистика отделения</a>
+{% endif %}
+</header>
+<form method="get" class="actions task-period-form">
+<label>Месяц <input name="month" type="month" value="{{ month }}" min="{{ min_year }}-01" max="{{ max_year }}-12" required></label>
+<button>Показать тарифы</button>
+</form>
+<section class="journal">
+{% for code, (label, unit) in resources.items() %}
+<article>
+<h2>{{ label }}</h2>
+{% if can_edit %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<input type="hidden" name="month" value="{{ month }}">
+<input type="hidden" name="resource" value="{{ code }}">
+<label>Ручной тариф, ₽ за {{ unit }}
+<input name="rate" inputmode="decimal" maxlength="16" pattern="[0-9]{1,9}([.,][0-9]{1,6})?" value="{{ manual.get(code, '') }}" required>
+</label>
+<p class="muted">Тариф из CSV: {% if imported[code] is not none %}{{ imported[code] }} ₽ за {{ unit }}{% else %}—{% endif %}</p>
+<div class="actions">
+<button class="button-primary" name="action" value="save">Сохранить</button>
+{% if code in manual %}<button name="action" value="reset" formnovalidate>Сбросить ручной тариф</button>{% endif %}
+</div>
+</form>
+{% else %}
+{% set rate = manual.get(code, imported[code]) %}
+<p>{% if rate is not none %}{{ rate }} ₽ за {{ unit }}{% else %}Тариф не задан{% endif %}</p>
+{% endif %}
+</article>
+{% endfor %}
+</section>
+{% endblock %}

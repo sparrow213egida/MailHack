@@ -2,4 +2,10 @@ Flask>=3.1,<4
 waitress>=3.0.2,<4
 streamlit>=1.40,<2
 pandas>=2.2,<3
-numpy
+numpy>=1.26,<3
+plotly>=5.24,<7
+scikit-learn>=1.5,<2
+SQLAlchemy>=2,<3
+Pillow>=10,<13
+openpyxl>=3.1,<4
+defusedxml>=0.7,<1

@@ -1,0 +1,15 @@
+{% macro period_controls(office, period, endpoint) %}
+<nav class="actions task-period" aria-label="Период">
+{% for view, label in [('month', 'Месяц'), ('week', 'Неделя')] %}
+<a class="button{% if period.view == view %} button-primary{% endif %}"{% if period.view == view %} aria-current="true"{% endif %} href="{{ url_for(endpoint, office_id=office, view=view, date=period.selected) }}">{{ label }}</a>
+{% endfor %}
+{% if period.previous %}<a class="button" href="{{ url_for(endpoint, office_id=office, view=period.view, date=period.previous) }}" aria-label="Предыдущий период">←</a>{% endif %}
+{% if period.following %}<a class="button" href="{{ url_for(endpoint, office_id=office, view=period.view, date=period.following) }}" aria-label="Следующий период">→</a>{% endif %}
+<form method="get" class="actions task-period-form">
+<input type="hidden" name="view" value="{{ period.view }}">
+<label>Дата <input type="text" name="date" inputmode="numeric" data-date-mask="date" maxlength="10" pattern="[0-9]{2}[.][0-9]{2}[.][0-9]{4}" value="{{ period.selected.isoformat()[8:10] }}.{{ period.selected.isoformat()[5:7] }}.{{ period.selected.isoformat()[:4] }}" required></label>
+<button>Перейти</button>
+</form>
+</nav>
+<p class="muted">{{ period.days[0].strftime('%d.%m.%Y') }} – {{ period.days[-1].strftime('%d.%m.%Y') }} · МСК</p>
+{% endmacro %}

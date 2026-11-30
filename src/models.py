@@ -56,7 +56,6 @@ class PostOffice:
     id: int
     address: str
     city: str
-    office_type: str
     area_m2: float
     floor_count: int
     # День недели -> список интервалов работы.

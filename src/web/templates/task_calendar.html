@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "task_period.html" import period_controls %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office) }}">Карточка отделения</a></p>
+<header class="page-intro">
+<h1>Календарь отделения № {{ office }}</h1>
+<a class="button" href="{{ url_for('postal.journal', office_id=office, view=period.view, date=period.selected) }}">Журнал задач</a>
+</header>
+{{ period_controls(office, period, 'postal.task_calendar') }}
+{% if not entries %}<p class="notice notice-neutral">В выбранном периоде задач нет.</p>{% endif %}
+<div class="task-calendar-scroll" tabindex="0" role="region" aria-label="Календарь задач">
+<table class="task-calendar">
+<thead><tr>{% for weekday in weekdays %}<th scope="col">{{ weekday }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for day in period.days %}
+{% if loop.first or day.weekday() == 0 %}<tr>{% endif %}
+{% if loop.first %}{% for _ in range(day.weekday()) %}<td class="calendar-outside"></td>{% endfor %}{% endif %}
+<td>
+<time class="calendar-day" datetime="{{ day }}">{{ day.strftime('%d.%m') }}</time>
+{% for task, occurrence in entries.get(day, ()) %}
+<a class="calendar-entry" href="{{ url_for('postal.journal', office_id=office, view=period.view, date=day, _anchor='task-' ~ task.id) }}">
+<span class="muted">{{ occurrence.due.strftime('%H:%M') }} · № {{ task.id }}</span>
+<span>{{ task.title or task.description }}</span>
+{% if occurrence.completed %}<span class="task-completed">✓ {{ occurrence.completed }}</span>{% else %}<span class="muted">Не выполнено</span>{% endif %}
+</a>
+{% endfor %}
+</td>
+{% if loop.last %}{% for _ in range(6 - day.weekday()) %}<td class="calendar-outside"></td>{% endfor %}{% endif %}
+{% if loop.last or day.weekday() == 6 %}</tr>{% endif %}
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if undated %}
+<section class="panel">
+<h2>Без срока</h2>
+<ul>
+{% for task in undated %}
+<li><a href="{{ url_for('postal.journal', office_id=office, view=period.view, date=period.selected, _anchor='task-' ~ task.id) }}">№ {{ task.id }} · {{ task.description }}</a> · {{ '✓ ' ~ task.completed_name if task.completed_name else 'Не выполнено' }}</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+{% endblock %}

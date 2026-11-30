@@ -1,0 +1,477 @@
+import re
+import sys
+import unittest
+from io import BytesIO
+
+from PIL import Image
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from accounts.access import COOKIE, dashboard_scope, session_identity
+from analytics.analytics_data import active_meter_rows, real_data_rows
+from app import create_app
+from database import connect
+
+
+class AuthorizationTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "auth.db"
+        self.app = create_app({"TESTING": True, "DATABASE": self.path, "OFFICE_CATALOG": None})
+        self.clients = {}
+        self.tokens = {}
+        self.ids = {}
+        for name in ("admin", "regional", "manager", "employee", "facilities", "other"):
+            client = self.app.test_client()
+            form = client.get("/register").data
+            token = re.search(rb'name="csrf" value="([^"]+)"', form)[1].decode()
+            data = {"username": name, "password": "ExamplePassword1!", "csrf": token}
+            self.assertEqual(client.post("/register", data=data).status_code, 303)
+            self.assertEqual(client.post("/login", data=data).status_code, 303)
+            with closing(connect(self.path)) as conn:
+                user = session_identity(conn, client.get_cookie(COOKIE).value)
+            self.clients[name] = client
+            self.tokens[name] = user["csrf"]
+            self.ids[name] = user["user_id"]
+        result = self.app.test_cli_runner().invoke(args=["bootstrap-admin", "admin"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        for office, region in [("OFF-0001", "north"), ("002", "north"), ("003", "south")]:
+            self.assertEqual(self.post("admin", "/access/offices", office=office, region=region), 303)
+        self.assertEqual(self.grant("admin", "regional", 3, region="north"), 303)
+        self.assertEqual(self.grant("regional", "manager", 1, office="OFF-0001"), 303)
+        self.assertEqual(self.grant("manager", "employee", 0, office="OFF-0001"), 303)
+        self.assertEqual(self.grant("manager", "facilities", 2, office="OFF-0001"), 303)
+
+    def post(self, actor, path, **fields):
+        return self.clients[actor].post(path, data={"csrf": self.tokens[actor], **fields}).status_code
+
+    def grant(self, actor, target, role, **scope):
+        return self.post(actor, "/access", username=target, role=role, **scope)
+
+    def test_scopes_and_delegation(self):
+        self.assertEqual(self.app.test_client().get("/internal/dashboard-access").status_code, 401)
+        expected = {"admin": ("all", ""), "regional": ("region", "north"),
+                    "manager": ("office", "OFF-0001"), "facilities": ("offices", ("OFF-0001",)),
+                    "employee": None, "other": None}
+        for actor, scope in expected.items():
+            client = self.clients[actor]
+            with closing(connect(self.path)) as conn:
+                identity = session_identity(conn, client.get_cookie(COOKIE).value)
+                self.assertEqual(dashboard_scope(identity), scope)
+            self.assertEqual(client.get("/internal/dashboard-access").status_code, 204 if scope else 403)
+            self.assertEqual(client.get("/").status_code, 200)
+        self.assertEqual(self.grant("employee", "other", 0, office="OFF-0001"), 403)
+        self.assertEqual(self.grant("facilities", "other", 0, office="OFF-0001"), 403)
+        self.assertEqual(self.grant("manager", "manager", 4), 403)
+        self.assertEqual(self.grant("manager", "other", 0, office="002"), 403)
+        self.assertEqual(self.grant("regional", "other", 1, office="003"), 403)
+        self.assertEqual(self.clients["regional"].get("/offices/003/dashboard").status_code, 403)
+        employee = self.clients["employee"]
+        for path in ("/dashboard", "/offices/OFF-0001/dashboard", "/offices/002/dashboard"):
+            self.assertEqual(employee.get(path).status_code, 403, path)
+        for path in ("/", "/offices/OFF-0001/usage", "/offices/OFF-0001/tariffs"):
+            self.assertNotIn(b"/dashboard", employee.get(path).data, path)
+        self.assertIn(b'action="/logout"', employee.get("/offices/OFF-0001").data)
+        self.assertEqual(self.grant("admin", "other", 0, office="003"), 303)
+        self.assertEqual(self.grant("manager", "other", 0, office="OFF-0001"), 403)
+        self.assertEqual(self.grant("manager", "facilities", "revoke"), 303)
+        self.assertEqual(self.clients["facilities"].get("/internal/dashboard-access").status_code, 403)
+        self.assertEqual(self.post("manager", "/logout"), 303)
+        self.assertEqual(self.clients["manager"].get("/internal/dashboard-access").status_code, 401)
+
+    def test_task_completion(self):
+        journal = "/offices/OFF-0001/journal"
+        data = {"description": "Проверить счётчик", "assignee": self.ids["facilities"]}
+        self.assertEqual(self.post("employee", journal, **data), 403)
+        self.assertEqual(self.post("facilities", journal, **data), 303)
+        self.assertEqual(self.clients["manager"].post(journal, data=data).status_code, 403)
+        self.assertEqual(self.clients["other"].get(journal).status_code, 403)
+        self.assertEqual(self.clients["employee"].get("/offices/002/journal").status_code, 403)
+        finish = journal + "/1/complete"
+        self.assertEqual(self.post("employee", finish), 400)
+        self.assertEqual(self.post("employee", finish, confirm_other="yes"), 303)
+        self.assertEqual(self.post("facilities", finish), 303)
+        with closing(connect(self.path)) as conn:
+            done = conn.execute("SELECT assignee, completed_by FROM tasks").fetchone()
+            self.assertEqual(tuple(done), (self.ids["facilities"], self.ids["employee"]))
+        self.assertIn(b"employee", self.clients["manager"].get(journal).data)
+
+    def test_recurring_tasks_and_office_calendar(self):
+        office = "/offices/OFF-0001"
+        journal = office + "/journal"
+        calendar = office + "/calendar"
+        task = {"description": "Проверить журнал", "assignee": self.ids["facilities"],
+                "first_at": "31.01.2027 10:00", "unit": "months", "interval": "1"}
+        self.assertEqual(self.post("employee", journal, **task), 403)
+        for fields in ({"first_at": ""}, {"interval": "0"}, {"unit": "invalid"}):
+            self.assertEqual(self.post("manager", journal, **{**task, **fields}), 400)
+        self.assertEqual(self.post("manager", journal, **task), 303)
+        self.assertEqual(self.post("manager", journal, description="Разовая задача",
+                                   first_at="2027-02-25T12:00"), 303)
+        with closing(connect(self.path)) as conn:
+            conn.execute("INSERT INTO tasks(office, description, created_by) VALUES (?, ?, ?)",
+                         ("OFF-0001", "Старая задача", self.ids["manager"]))
+            conn.commit()
+
+        february = "?view=month&date=2027-02-20"
+        january = "?view=month&date=2027-01-01"
+        march = "?view=month&date=2027-03-01"
+        client = self.clients["employee"]
+        self.assertEqual(self.clients["other"].get(calendar + february).status_code, 403)
+        self.assertEqual(client.get(calendar + "?view=week&date=30.02.2027").status_code, 400)
+        self.assertEqual(client.get(calendar + "?view=week&date=28.02.2027").status_code, 200)
+        first = "2027-01-31T10:00"
+        second = "2027-02-28T10:00"
+        page = client.get(journal + february)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(second.encode(), page.data)
+        self.assertNotIn(f'value="{first}"'.encode(), page.data)
+        self.assertIn(b'2027-03-31T10:00', client.get(journal + march).data)
+        finish = journal + "/1/complete" + february
+        self.assertEqual(self.post("employee", finish, occurrence_at="2027-02-27T10:00",
+                                   confirm_other="yes"), 400)
+        self.assertEqual(self.post("employee", finish, occurrence_at=second), 400)
+        self.assertEqual(self.post("employee", finish, occurrence_at=second, confirm_other="yes"), 303)
+        self.assertEqual(self.post("facilities", finish, occurrence_at=second), 303)
+
+        with closing(connect(self.path)) as conn:
+            rows = conn.execute("SELECT occurrence_at, completed_by FROM task_occurrence_completions").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(second, self.ids["employee"])])
+            self.assertIsNone(conn.execute("SELECT completed_by FROM tasks WHERE id=1").fetchone()[0])
+
+        week = client.get(calendar + "?view=week&date=2027-02-28").data
+        self.assertIn("✓ employee".encode(), week)
+        self.assertIn("Разовая задача".encode(), week)
+        self.assertIn("Старая задача".encode(), week)
+        self.assertIn("Без срока".encode(), week)
+        self.assertNotIn("Разовая задача".encode(), client.get(calendar + january).data)
+        self.assertIn("Не выполнено".encode(), client.get(calendar + january).data)
+
+        self.assertEqual(self.post("manager", journal, title="Уборка", description="Протереть стойку",
+                                   assignee=self.ids["facilities"], first_at="2027-02-28T10:00",
+                                   unit="hours", interval="1"), 303)
+        hourly = journal + "/4/complete" + february
+        hours = ["2027-02-28T10:00", "2027-02-28T11:00"]
+        self.assertEqual(self.post("employee", hourly, occurrence_at=hours), 400)
+        self.assertEqual(self.post("employee", hourly, occurrence_at=[*hours, "2027-02-28T12:30"],
+                                   confirm_other="yes"), 400)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_occurrence_completions WHERE task_id=4",
+            ).fetchone()[0], 0)
+        self.assertEqual(self.post("employee", hourly, occurrence_at=hours, confirm_other="yes"), 303)
+        table = client.get(journal + february).data.split(b'<article id="task-4">', 1)[1].split(b'</article>', 1)[0]
+        self.assertIn("Уборка".encode(), table)
+        self.assertIn("Протереть стойку".encode(), table)
+        self.assertEqual(table.count(b'name="confirm_other"'), 1)
+        self.assertEqual(table.count(b'checked disabled'), 2)
+        self.assertIn(b'name="occurrence_at" value="2027-02-28T12:00"', table)
+        self.assertIn("Уборка".encode(), client.get(calendar + february).data)
+        with closing(connect(self.path)) as conn:
+            rows = conn.execute("""SELECT occurrence_at, completed_by FROM task_occurrence_completions
+                                   WHERE task_id=4 ORDER BY occurrence_at""").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(key, self.ids["employee"]) for key in hours])
+
+        self.assertEqual(self.post("admin", office + "/delete", confirm="yes"), 303)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_schedules").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_occurrence_completions").fetchone()[0], 0)
+
+    def test_office_card_and_private_photo(self):
+        office = "/offices/OFF-0001"
+        details = {"address": "Почтовая, 1",
+                   "area_m2": "81.25", "floors": "2", "opening_hours": "Пн–Пт 9–18",
+                   "responsible": "Начальник — Иванов"}
+        self.assertEqual(self.post("employee", office, **details), 403)
+        self.assertEqual(self.post("manager", "/offices/002", **details), 403)
+        self.assertEqual(self.post("manager", office, **details), 303)
+        self.assertIn("Начальник — Иванов".encode(), self.clients["employee"].get(office).data)
+        self.assertEqual(self.post("manager", office, **{**details, "floors": "3"}), 303)
+        self.assertIn("Почтовая, 1".encode(), self.clients["admin"].get(
+            "/", query_string={"region": "north"}).data)
+        self.assertNotIn("Почтовая, 1".encode(), self.clients["admin"].get(
+            "/", query_string={"region": "south"}).data)
+        photo = BytesIO()
+        Image.new("RGB", (32, 32), "red").save(photo, "PNG")
+        photo.seek(0)
+        self.assertEqual(self.clients["manager"].post(office, data={
+            "csrf": self.tokens["manager"], **details, "photo": (photo, "test.png")
+        }).status_code, 303)
+        photo_url = office + "/photos/1"
+        self.assertEqual(self.clients["employee"].get(photo_url).mimetype, "image/jpeg")
+        self.assertEqual(self.clients["other"].get(photo_url).status_code, 403)
+        self.assertEqual(self.post("manager", office, **details, remove_photo="1"), 303)
+        self.assertEqual(self.clients["manager"].get(photo_url).status_code, 404)
+
+    def test_multiple_facility_offices(self):
+        form = self.clients["regional"].get("/").data
+        self.assertIn(b'data-select-region', form)
+        self.assertIn(b'type="checkbox" name="office" value="002"', form)
+        self.assertNotIn(b'type="checkbox" name="office" value="003"', form)
+        self.assertEqual(self.grant("regional", "facilities", 2, office=["OFF-0001", "002"]), 303)
+        self.assertEqual(self.grant("manager", "facilities", 2, office="003"), 403)
+        facility = self.clients["facilities"]
+        self.assertEqual(facility.get("/offices/002").status_code, 200)
+        self.assertEqual(facility.get("/offices/003").status_code, 403)
+        self.assertEqual(self.post("facilities", "/offices/002/journal",
+                                   description="Задача", assignee=self.ids["facilities"]), 303)
+        with closing(connect(self.path)) as conn:
+            identity = session_identity(conn, facility.get_cookie(COOKIE).value)
+            self.assertEqual(dashboard_scope(identity), ("offices", ("002", "OFF-0001")))
+        self.assertEqual(self.grant("manager", "facilities", "revoke"), 303)
+        self.assertEqual(facility.get("/offices/OFF-0001").status_code, 403)
+        self.assertEqual(facility.get("/offices/002").status_code, 200)
+
+    def test_empty_office_accepts_unassigned_tasks(self):
+        journal = "/offices/003/journal"
+        self.assertIn(b'name="assignee"', self.clients["admin"].get(journal).data)
+        self.assertEqual(self.post("admin", journal, description="Проверить счётчик", assignee=""), 303)
+        self.assertEqual(self.post("admin", journal, description="Некорректный исполнитель",
+                                   assignee="abc"), 400)
+        self.assertEqual(self.post("admin", journal, description="Исполнитель из другого отделения",
+                                   assignee=self.ids["employee"]), 400)
+        self.assertEqual(self.grant("admin", "other", 0, office="003"), 303)
+        page = self.clients["other"].get(journal).data
+        self.assertIn("Без исполнителя".encode(), page)
+        self.assertNotIn(b'name="confirm_other"', page)
+        self.assertEqual(self.post("other", journal, description="Сотрудник не может ставить задачи"), 403)
+        self.assertEqual(self.post("other", journal + "/1/complete"), 303)
+        with closing(connect(self.path)) as conn:
+            task = conn.execute("SELECT assignee, completed_by FROM tasks").fetchone()
+            self.assertEqual(tuple(task), (None, self.ids["other"]))
+
+    def test_office_tariff_overrides_import_and_can_be_reset(self):
+        url = "/offices/OFF-0001/tariffs"
+        january = {"month": "2026-01", "resource": "gas"}
+        edit = {**january, "action": "save", "rate": "9,25"}
+        self.assertEqual(self.post("employee", url, **edit), 403)
+        self.assertEqual(self.post("facilities", url, **edit), 403)
+        self.assertEqual(self.post("manager", "/offices/002/tariffs", **edit), 403)
+        self.assertEqual(self.post("regional", "/offices/003/tariffs", **edit), 403)
+        for invalid in ({"month": "202601-01"}, {"resource": "unknown"}, {"rate": "-1"}):
+            self.assertEqual(self.post("manager", url, **{**edit, **invalid}), 400)
+
+        # Enter the tariff before the first readings arrive.
+        self.assertEqual(self.post("manager", url, **edit), 303)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(real_data_rows(conn, {"OFF-0001"}, []), [])
+        csv = ("id,Дата замера,Регион,Кол-во газа,Стоимость газа в регионе\n"
+               "OFF-0001,2026-01-01,north,10,7\nOFF-0001,2026-02-01,north,15,8\n").encode()
+        self.assertEqual(self.post("regional", "/dashboard/import", file=(BytesIO(csv), "rates.csv")), 200)
+        self.assertEqual(self.post("employee", "/offices/OFF-0001/usage", resource="gas", kind="consumption",
+                                   period_start="01.01.2026 00:00:00", measured_at="01.02.2026 00:00:00",
+                                   value="120"), 303)
+
+        def values():
+            with closing(connect(self.path)) as conn:
+                scoped = {"OFF-0001"}
+                return {row["Дата замера"]: (row["Кол-во газа"], row["Стоимость газа в регионе"])
+                        for row in real_data_rows(conn, scoped, active_meter_rows(conn, scoped))}
+
+        self.assertEqual(values(), {"2026-01-01": (120, 9.25), "2026-02-01": (15, 8)})
+        page = self.clients["manager"].get(url, query_string={"month": "2026-01"})
+        self.assertIn(b'value="9.25"', page.data)
+        self.assertIn(b'value="reset"', page.data)
+        readonly = self.clients["employee"].get(url, query_string={"month": "2026-01"})
+        self.assertNotIn(b'name="rate"', readonly.data)
+        self.assertEqual(self.post("regional", url, **{**edit, "rate": "0"}), 303)
+        self.assertEqual(values()["2026-01-01"], (120, 0))
+        self.assertEqual(self.post("manager", url, **january, action="reset"), 303)
+        self.assertEqual(values()["2026-01-01"], (120, 7))
+
+    def test_manual_office_total_reaches_office_statistics(self):
+        meter_url = "/offices/OFF-0001/usage"
+        client = self.clients["employee"]
+        page = client.get(meter_url).data
+        self.assertNotIn(b'name="meter_id"', page)
+        self.assertIn(b'data-date-mask="seconds"', page)
+        totals = {"resource": "gas", "kind": "consumption",
+                  "period_start": "11.01.2026 00:00:00", "measured_at": "21.01.2026 00:00:00"}
+        self.assertEqual(self.post("employee", meter_url, **totals, value="100"), 303)
+        legacy = {**totals, "period_start": "01.01.2026 00:00:00", "meter_id": "M1"}
+        self.assertEqual(self.post("manager", meter_url, **legacy, value="40"), 303)
+        self.assertEqual(self.post("employee", meter_url, **{**totals, "measured_at": "21.01.202626 00:00:00"},
+                                   value="7"), 400)
+        self.assertIn("Сумма по отделению".encode(), client.get(meter_url).data)
+        dashboard = self.clients["manager"].get("/offices/OFF-0001/dashboard?source=real")
+        self.assertEqual(dashboard.status_code, 302)
+        self.assertIn("source=real", dashboard.location)
+        with closing(connect(self.path)) as conn:
+            offices = {"OFF-0001"}
+            rows = real_data_rows(conn, offices, active_meter_rows(conn, offices))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Кол-во газа"], 120)
+
+    def test_meter_history_import_export_and_api(self):
+        self.assertEqual(self.grant("admin", "facilities", 2, office="002"), 303)
+        journal = "/offices/OFF-0001/usage"
+        detail = journal + "/1"
+        row = {"meter_id": "M-001", "resource": "gas", "kind": "reading",
+               "period_start": "", "measured_at": "2026-11-29T10:00:00+03:00", "value": "400.125"}
+        self.assertEqual(self.post("regional", journal, **row), 403)
+        self.assertEqual(self.post("employee", "/offices/002/usage", **row), 403)
+        self.assertEqual(self.post("employee", journal, **row), 303)
+        self.assertEqual(self.post("employee", journal, **{
+            **row, "measured_at": "29.11.202020 07:00:00",
+        }), 400)
+        self.assertEqual(self.post("facilities", detail, **{
+            **row, "value": "412.3", "measured_at": "29.11.2026 07:00:00",
+        }, revision=1), 303)
+        self.assertEqual(self.post("employee", detail, **row, revision=1), 409)
+        rollback = detail + "/rollback/1"
+        self.assertEqual(self.post("admin", rollback, revision=2), 403)
+        self.assertEqual(self.post("manager", rollback, revision=2), 303)
+        self.assertEqual(self.post("regional", rollback, revision=3), 403)
+        page = self.clients["regional"].get(detail)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"412.3", page.data)
+        self.assertIn(b"400.125", page.data)
+        self.assertIn(b"29.11.2026 07:00:00 UTC", page.data)
+        self.assertIn(b"29.11.2026 07:00:00 UTC", self.clients["regional"].get(journal).data)
+
+        regional = self.clients["regional"]
+        csv_file = regional.get(journal + "/export/csv")
+        self.assertEqual(csv_file.status_code, 200)
+        self.assertIn(b"M-001,gas,reading,,2026-11-29T07:00:00Z,400.125", csv_file.data)
+        self.assertEqual(regional.get("/offices/003/usage/export/xlsx").status_code, 403)
+        xlsx = self.clients["employee"].get(journal + "/export/xlsx")
+        self.assertEqual(xlsx.status_code, 200)
+        self.assertEqual(self.post("facilities", "/offices/002/usage/import",
+                                   file=(BytesIO(xlsx.data), "roundtrip.xlsx")), 303)
+        self.assertIn(b"400.125", regional.get("/offices/002/usage/export/csv").data)
+
+        header = b"meter_id,resource,kind,period_start,measured_at,value\n"
+        consumption = b"M-001,gas,consumption,2026-11-01T00:00Z,2026-11-29T07:00Z,25.5\n"
+        invalid = b"M-002,gas,reading,,2026-11-29T07:00:00Z,-1\n"
+        self.assertEqual(self.post("manager", journal + "/import",
+                                   file=(BytesIO(header + consumption + invalid), "bad.csv")), 400)
+        self.assertNotIn(b"consumption", regional.get(journal + "/export/csv").data)
+        self.assertEqual(self.post("manager", journal + "/import",
+                                   file=(BytesIO(header + consumption), "valid.csv")), 303)
+
+        self.app.config.update(METER_API_KEY="x" * 32, METER_API_OFFICES="OFF-0001")
+        endpoint = "/api/v1/offices/OFF-0001/readings"
+        external = self.app.test_client()
+        self.assertEqual(external.get(endpoint).status_code, 401)
+        auth = {"Authorization": "Bearer " + "x" * 32}
+        self.assertEqual(external.get("/api/v1/offices/002/readings", headers=auth).status_code, 403)
+        self.assertEqual(external.get(endpoint + "?page=bad", headers=auth).status_code, 400)
+        payload = external.get(endpoint, headers=auth).json
+        self.assertEqual({item["kind"] for item in payload["readings"]}, {"reading", "consumption"})
+        self.assertTrue(all("username" not in item for item in payload["readings"]))
+        with closing(connect(self.path)) as conn:
+            history = conn.execute("SELECT action FROM meter_reading_history WHERE reading_id=1 ORDER BY revision")
+            self.assertEqual([r[0] for r in history], ["manual", "manual", "rollback"])
+
+        delete = detail + "/delete"
+        self.assertEqual(self.post("regional", delete, revision=3), 403)
+        self.assertEqual(self.post("employee", delete, revision=2), 409)
+        self.assertEqual(self.post("employee", delete, revision=3), 303)
+        self.assertNotIn(b"M-001,gas,reading", regional.get(journal + "/export/csv").data)
+        archive = regional.get(journal + "?archived=1")
+        self.assertEqual(archive.status_code, 200)
+        self.assertIn(detail.encode(), archive.data)
+        self.assertIn("Удаление".encode(), regional.get(detail).data)
+        self.assertEqual([row["kind"] for row in external.get(endpoint, headers=auth).json["readings"]],
+                         ["consumption"])
+        self.assertEqual(self.post("employee", detail, **row, revision=4), 409)
+        self.assertEqual(self.post("employee", journal, **row), 409)
+        self.assertEqual(self.post("employee", rollback, revision=4), 403)
+        self.assertEqual(self.post("manager", rollback, revision=4), 303)
+        self.assertIn(b"M-001,gas,reading", regional.get(journal + "/export/csv").data)
+        self.assertIn("Восстановление".encode(), regional.get(detail).data)
+
+
+    def test_bulk_import_scope_and_shared_office_filters(self):
+        header = ("id,Дата замера,Регион,Кол-во газа,Городское или сельское,Открытые и закрытые\n").encode()
+        north = "OFF-0001,2024-01-31,north,10,город,открытое\n002,2024-01-31,north,20,село,закрытое\n".encode()
+        def upload(actor, payload):
+            return self.post(actor, "/dashboard/import", file=(BytesIO(header + payload), "monthly.csv"))
+        self.assertEqual(upload("manager", north), 403)
+        self.assertEqual(upload("regional", north + "003,2024-01-31,north,30,город,открытое\n".encode()), 403)
+        self.assertEqual(upload("regional", north + "NEW,2024-01-31,north,30,город,открытое\n".encode()), 403)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM dashboard_monthly_import").fetchone()[0], 0)
+        self.assertEqual(upload("regional", north), 200)
+        self.assertEqual(upload("admin", "NEW,2024-01-31,east,40,город,открытое\n".encode()), 200)
+        self.assertEqual(self.post("regional", "/offices/002/usage", description="unused"), 403)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM dashboard_monthly_import").fetchone()[0], 3)
+        regional = self.clients["regional"]
+        page = regional.get("/", query_string={"territory": "село", "status": "закрытое"}).data
+        self.assertIn(b'href="/offices/002"', page)
+        self.assertNotIn(b'href="/offices/OFF-0001"', page)
+        self.assertEqual(self.post("manager", "/offices/OFF-0001", address="Post Street 1",
+                                   area_m2="100", floors="1", opening_hours="9-17",
+                                   territory="село", status="закрытое"), 303)
+        page = regional.get("/", query_string={"territory": "село", "status": "закрытое"}).data
+        self.assertIn(b'href="/offices/OFF-0001"', page)
+        self.assertIn(b'href="/offices/002"', page)
+        self.assertNotIn(b'name="type"', page)
+        redirected = regional.get("/dashboard", query_string={"territory": "село", "status": "закрытое"})
+        self.assertEqual(redirected.status_code, 302)
+        self.assertIn("territory=", redirected.location)
+        self.assertIn("status=", redirected.location)
+
+
+    def test_catalog_delete_requires_confirmation_and_scope(self):
+        office_url = "/offices/OFF-0001/delete"
+        outsider_url = "/offices/003/delete"
+        region_url = "/access/regions/delete?region=north"
+        regional = self.clients["regional"]
+        admin = self.clients["admin"]
+        self.assertEqual(self.clients["manager"].get(office_url).status_code, 403)
+        self.assertEqual(regional.get(outsider_url).status_code, 403)
+        self.assertEqual(self.post("regional", outsider_url, confirm="yes"), 403)
+        self.assertEqual(regional.get(region_url).status_code, 403)
+        self.assertEqual(self.post("regional", region_url, confirm="yes"), 403)
+        self.assertIn(b'name="confirm"', regional.get(office_url).data)
+        self.assertIn(b'name="confirm"', admin.get(region_url).data)
+        self.assertEqual(regional.post(office_url, data={"confirm": "yes"}).status_code, 403)
+        self.assertEqual(self.post("regional", office_url), 400)
+        self.assertEqual(self.post("admin", region_url), 400)
+
+        self.assertEqual(self.grant("regional", "facilities", 2, office="002"), 303)
+        with closing(connect(self.path)) as conn, conn:
+            conn.execute("""INSERT INTO office_cards(office,address,office_type,area_m2,floors,opening_hours,responsible)
+                            VALUES ('OFF-0001','address','type',50,1,'9-17','')""")
+            conn.execute("INSERT INTO office_photos(office,content) VALUES ('OFF-0001',X'01')")
+            conn.execute("INSERT INTO dashboard_monthly_import VALUES ('OFF-0001','2026-01-01','{}')")
+            conn.execute("INSERT INTO office_reference_traits VALUES ('OFF-0001',NULL,NULL)")
+            conn.execute("INSERT INTO office_tariffs VALUES ('OFF-0001','2026-01-01','gas','9.25')")
+            conn.execute("INSERT INTO tasks(office,description,created_by) VALUES ('OFF-0001','task',?)",
+                         (self.ids["admin"],))
+            conn.execute("""INSERT INTO meter_readings(office,meter_id,resource,kind,measured_at,value,revision)
+                            VALUES('OFF-0001','1','gas','reading','2026-01-01T00:00:00Z','5',1)""")
+            conn.execute("""INSERT INTO meter_reading_history VALUES
+                            (1,1,?,'2026-01-01T00:00:00Z','manual',NULL,'{}')""", (self.ids["admin"],))
+        self.assertEqual(self.post("regional", office_url, confirm="yes"), 303)
+        with closing(connect(self.path)) as conn:
+            for table in ("office_cards", "office_photos", "dashboard_monthly_import", "office_reference_traits",
+                          "office_tariffs", "tasks", "meter_readings", "meter_reading_history"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.clients["facilities"].get("/offices/002").status_code, 200)
+        self.assertEqual(self.clients["facilities"].get("/offices/OFF-0001").status_code, 403)
+        self.assertEqual(self.clients["manager"].get("/offices/OFF-0001").status_code, 403)
+        self.assertEqual(self.post("admin", region_url, confirm="yes"), 303)
+        self.assertEqual(self.clients["regional"].get("/internal/dashboard-access").status_code, 403)
+        self.assertEqual(admin.get("/offices/003").status_code, 200)
+
+        source = self.path.parent / "catalog.csv"
+        content = ("id,Регион,Дата замера,Кол-во газа\nOFF-0001,north,2026-01-01,10\n"
+                   "002,north,2026-01-01,20\nNEW,north,2026-01-01,30\n").encode()
+        source.write_bytes(content)
+        create_app({"TESTING": True, "DATABASE": self.path, "OFFICE_CATALOG": source})
+        with closing(connect(self.path)) as conn:
+            self.assertEqual([row[0] for row in conn.execute("SELECT office FROM access_offices")], ["003"])
+            self.assertEqual([row[0] for row in conn.execute("SELECT name FROM regions")], ["south"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], len(self.ids))
+        self.assertEqual(self.post("admin", "/dashboard/import", file=(BytesIO(content), "old.csv")), 409)
+        self.assertEqual(self.post("admin", "/access/regions", name="north"), 303)
+        self.assertEqual(self.post("admin", "/access/offices", office="OFF-0001", region="north"), 303)
+        self.assertEqual(admin.get("/offices/OFF-0001").status_code, 200)

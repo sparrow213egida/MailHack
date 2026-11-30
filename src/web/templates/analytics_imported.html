@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block layout %}layout-narrow{% endblock %}
+{% block content %}
+<section class="panel">
+<h1>Данные загружены</h1>
+<p class="notice notice-success">Записей по месяцам: {{ months }}. Отделений: {{ offices }}.</p>
+<nav class="actions" aria-label="После загрузки">
+<a href="/analytics/?source=real" class="button button-primary">Открыть дашборд по данным приложения</a>
+</nav>
+</section>
+{% endblock %}

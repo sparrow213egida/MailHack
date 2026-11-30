@@ -26,6 +26,9 @@ DEFAULT_CSV = "synt_df.csv"
 
 Z80 = 1.2816        # 80%-интервал
 ANOMALY_MAD = 4.0   # порог аномалии в робастных σ
+MIN_CELL = 3        # меньше точек на месяц: не отличить выброс от нормы
+DEFAULT_SIGMA = 0.12  # шум, если истории мало для оценки
+MIN_TARIFF_MONTHS = 6  # при меньшей истории берём последний тариф
 
 
 def load(path: str = DEFAULT_CSV) -> pd.DataFrame:
@@ -95,7 +98,8 @@ class ResourceModel:
             lvl = (p["ly"] - ssn).groupby(p[ID]).transform("median")
         res = p["ly"] - lvl - ssn
         mad = 1.4826 * res.abs().median()
-        is_anom = (res.abs() > ANOMALY_MAD * mad) if self.robust else pd.Series(False, index=p.index)
+        cell = p.groupby(key)["ly"].transform("size")
+        is_anom = (res.abs() > ANOMALY_MAD * mad) & (cell >= MIN_CELL) & self.robust
         self.anomalies = pd.DataFrame({
             ID: p.loc[is_anom, ID], DATE: p.loc[is_anom, DATE], "resource": self.resource,
             "fact": p.loc[is_anom, col], "expected": np.exp(lvl + ssn)[is_anom],
@@ -132,11 +136,16 @@ class ResourceModel:
         resid = (c["ds"] - c[ID].map(self.level) - self.trend * (c["t"] - self.t_ref))
         resid = resid[c["t"] > self.t_ref - self.level_window]
         n_i = c.loc[resid.index, ID].map(self.level_n)
-        self.sigma = float(np.sqrt((resid ** 2).sum() / (1 - 1 / n_i).sum()))
+        dof = float((1 - 1 / n_i).sum())
+        self.sigma = float(np.sqrt((resid ** 2).sum() / dof)) if dof > 0 else DEFAULT_SIGMA
+        if len(c) < 3 * (c[ID].nunique() + len(self.season)):
+            self.sigma = max(self.sigma, DEFAULT_SIGMA)
         rm = pd.DataFrame({"r": resid, "reg": c.loc[resid.index, ID].map(self.office_region),
                            "t": c.loc[resid.index, "t"]})
         g = rm.groupby(["reg", "t"])["r"].agg(["mean", "size"])
-        common_var = max(float(g["mean"].var() - (self.sigma ** 2 / g["size"]).mean()), 0.0)
+        common_var = 0.0
+        if len(g) > 1:
+            common_var = max(float(g["mean"].var() - (self.sigma ** 2 / g["size"]).mean()), 0.0)
         n_years = max(df[DATE].nunique() / 12, 1.0)
         n_per_group = len(self.users) / (self.office_region.nunique() if self.season_by_region else 1)
         season_var = (common_var + self.sigma ** 2 / n_per_group) / n_years
@@ -145,10 +154,12 @@ class ResourceModel:
 
         # холодный старт: уровень по карточке
         attrs = df.groupby(ID)[[AREA, SETTLEMENT, KIND, REGION]].first().loc[self.level.index]
-        X = _attr_matrix(attrs)
-        coef, *_ = np.linalg.lstsq(X.values, self.level.values, rcond=None)
-        self.attr_coef = pd.Series(coef, index=X.columns)
-        self.card_var = float(np.var(self.level.values - X.values @ coef))
+        attrs = attrs[attrs[AREA] > 0]
+        if len(attrs):
+            X, y = _attr_matrix(attrs), self.level.reindex(attrs.index).values
+            coef, *_ = np.linalg.lstsq(X.values, y, rcond=None)
+            self.attr_coef = pd.Series(coef, index=X.columns)
+            self.card_var = float(np.var(y - X.values @ coef))
         return self
 
     def _year_shift_var(self, c: pd.DataFrame) -> float:
@@ -179,7 +190,7 @@ class ResourceModel:
     def predict(self, horizon: int, offices: pd.Series | None = None) -> pd.DataFrame:
         if offices is None:
             level, n_lvl = self.level, self.level_n.reindex(self.level.index).values
-            non_users = self.all_offices.difference(level.index)
+            non_users = self.all_offices.difference(self.users)
         else:
             level, n_lvl, non_users = offices, self.sigma ** 2 / max(self.card_var, 1e-9), pd.Index([])
         steps = np.arange(1, horizon + 1)
@@ -192,16 +203,19 @@ class ResourceModel:
         for h, dk in zip(steps, damp):
             p = last + int(h)
             idx = pd.MultiIndex.from_arrays([grp, np.full(len(grp), p.month)])
-            on = self.active.reindex(idx).fillna(False).values.astype(bool)
-            mu = level.values + self.season.reindex(idx).fillna(0).values + self.trend * dk
+            active = self.active.reindex(idx)
+            off = active.eq(False).values
+            # месяца нет в истории: прогноз NaN, а не 0
+            season = self.season.reindex(idx).where(active.notna()).values
+            mu = level.values + season + self.trend * dk
             s_ind = np.sqrt(self.sigma ** 2 * (1 + 1 / n_lvl) + (0.002 * h) ** 2)
             s = np.sqrt(s_ind ** 2 + self.sigma_common ** 2)
             rows.append(pd.DataFrame({
                 ID: level.index, DATE: p, "horizon": h, "resource": self.resource,
-                "forecast": np.where(on, np.exp(mu + s ** 2 / 2), 0.0),
-                "lo80": np.where(on, np.exp(mu - Z80 * s), 0.0),
-                "hi80": np.where(on, np.exp(mu + Z80 * s), 0.0),
-                "sigma_log": np.where(on, s_ind, 0.0), "sigma_common": self.sigma_common,
+                "forecast": np.where(off, 0.0, np.exp(mu + s ** 2 / 2)),
+                "lo80": np.where(off, 0.0, np.exp(mu - Z80 * s)),
+                "hi80": np.where(off, 0.0, np.exp(mu + Z80 * s)),
+                "sigma_log": np.where(off, 0.0, s_ind), "sigma_common": self.sigma_common,
             }))
             if len(non_users):
                 rows.append(pd.DataFrame({ID: non_users, DATE: p, "horizon": h, "resource": self.resource,
@@ -232,26 +246,29 @@ def _attr_matrix(attrs: pd.DataFrame) -> pd.DataFrame:
     X["log_area"] = np.log(attrs[AREA].astype(float))
     X["rural"] = (attrs[SETTLEMENT] == "село").astype(float)
     X["open"] = (attrs[KIND] == "открытое").astype(float)
-    for r in ["Краснодарский край", "Москва", "Новосибирская обл.", "Республика Татарстан", "Санкт-Петербург"][1:]:
+    for r in sorted(attrs[REGION].unique()):
         X[f"reg_{r}"] = (attrs[REGION] == r).astype(float)
     return X
 
 
-def forecast_tariffs(df: pd.DataFrame, horizon: int) -> pd.DataFrame:
-    """Прогноз тарифов: линейный тренд за последние 12 месяцев."""
+def forecast_tariffs(df: pd.DataFrame, horizon: int, resources: list[str] | None = None,
+                     by: str = REGION) -> pd.DataFrame:
+    """Прогноз тарифов по региону или отделению: линейный тренд по последним 12 месяцам с тарифом."""
     out = []
-    for res, (_, tcol, _) in RESOURCES.items():
+    last = df[DATE].max()
+    t_last = _t([last])[0]
+    for res in resources or list(RESOURCES):
+        tcol = RESOURCES[res][1]
         if tcol is None:
             continue
-        tr = df.groupby([REGION, DATE])[tcol].first().reset_index()
-        for reg, g in tr.groupby(REGION):
+        tr = df.groupby([by, DATE])[tcol].first().dropna().reset_index()
+        for key, g in tr.groupby(by):
             g = g.tail(12)
-            t = _t(g[DATE])
-            a, b = np.polyfit(t - t[-1], g[tcol].values, 1)
-            last = g[DATE].iloc[-1]
+            t = _t(g[DATE]) - t_last
+            a, b = np.polyfit(t, g[tcol].values, 1) if len(g) >= MIN_TARIFF_MONTHS else (0.0, g[tcol].iloc[-1])
             for h in range(1, horizon + 1):
-                out.append({REGION: reg, DATE: last + h, "resource": res, "tariff": b + a * h})
-    return pd.DataFrame(out)
+                out.append({by: key, DATE: last + h, "resource": res, "tariff": max(b + a * h, 0.0)})
+    return pd.DataFrame(out, columns=[by, DATE, "resource", "tariff"])
 
 
 def forecast(df: pd.DataFrame, horizon: int = 12, resources: list[str] | None = None,
