@@ -12,7 +12,7 @@ FACT_COLOR = "#8A94A6"
 FORECAST_COLOR = "#2A78D6"
 BAND_COLOR = "rgba(42, 120, 214, 0.18)"
 
-cached_forecast = st.cache_data(ttl=3600, max_entries=100, show_spinner="Строим прогноз...")(forecast_resource)
+cached_forecast = st.cache_data(ttl=3600, max_entries=24, show_spinner="Строим прогноз...")(forecast_resource)
 
 
 def forecast_figure(fact, totals, usage_column):

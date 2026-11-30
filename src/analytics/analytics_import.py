@@ -4,7 +4,7 @@ import json
 from flask import abort, g, render_template, request
 
 from analytics.analytics_data import parse_monthly_csv
-from accounts.auth import get_db, validate_csrf
+from accounts.auth import begin_upload_write, validate_csrf
 from models import AccessLevel
 
 
@@ -31,7 +31,12 @@ def import_monthly():
     except (ValueError, csv.Error) as error:
         abort(400, str(error))
 
-    conn = get_db()
+    payloads = [(office, month, json.dumps(payload, ensure_ascii=False))
+                for (office, month), payload in entries.items()]
+    conn = begin_upload_write()
+    actor = g.identity
+    if actor["role"] not in MONTHLY_IMPORT_ROLES:
+        abort(403)
     with conn:
         for office, region in office_regions.items():
             registered = conn.execute("SELECT region FROM access_offices WHERE office = ?", (office,)).fetchone()
@@ -58,7 +63,6 @@ def import_monthly():
         conn.executemany(
             """INSERT INTO dashboard_monthly_import(office,month,payload) VALUES (?,?,?)
                ON CONFLICT(office,month) DO UPDATE SET payload=excluded.payload""",
-            ((office, month, json.dumps(payload, ensure_ascii=False))
-             for (office, month), payload in entries.items()),
+            payloads,
         )
     return render_template("analytics_imported.html", months=len(entries), offices=len(office_regions))

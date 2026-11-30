@@ -197,7 +197,9 @@ def load_data(source, data_scope, requested_office=None):
         if source == "real":
             readings = active_meter_rows(conn, allowed)
             raw_dataframe = pd.DataFrame(real_data_rows(conn, allowed, readings))
-        elif DATABASE_URL:
+
+    if source != "real":
+        if DATABASE_URL:
             engine = create_engine(DATABASE_URL, pool_pre_ping=True)
             try:
                 with engine.connect() as source_conn:
@@ -338,7 +340,7 @@ def fit_and_predict_heating_resource(
     )
 
 
-@st.cache_data(ttl=MODEL_TTL_SECONDS, show_spinner="Проводим помесячную временную проверку моделей...")
+@st.cache_data(ttl=MODEL_TTL_SECONDS, max_entries=16, show_spinner="Проводим помесячную временную проверку моделей...")
 def calculate_walk_forward_predictions(panel, resources, min_train_months):
     result = panel.sort_values(["id", "Месяц"]).reset_index(drop=True).copy()
     validation_rows = []
@@ -864,11 +866,6 @@ if source == "synthetic" and not DATABASE_URL and not DATA_FILE.exists():
 requested_office = st.query_params.get("office")
 try:
     dataframe, resources, readings, skipped_dates = load_data(source, scope, requested_office)
-    # Вся сеть нужна только для обучения прогноза. На экран попадают отделения из dataframe.
-    if scope[0] == "all" and requested_office is None:
-        forecast_network = dataframe
-    else:
-        forecast_network = load_data(source, ("all", ""), None)[0]
 except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
     logging.exception("Dashboard could not load source %s", source)
     st.error("Не удалось загрузить показатели. Проверьте источник данных и обязательные колонки.")
@@ -1005,9 +1002,25 @@ if observed_months.empty:
     st.warning("За выбранный период нет показаний.")
     st.stop()
 last_month = observed_months.max()
+
+
+def render_requested_forecast():
+    if not st.checkbox("Показать прогноз расхода и затрат"):
+        return
+    try:
+        # The model trains on the network, but the result is restricted to the visible offices.
+        network = (dataframe if scope[0] == "all" and requested_office is None
+                   else load_data(source, ("all", ""), None)[0])
+    except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
+        logging.exception("Dashboard could not load training data for %s", source)
+        st.error("Не удалось загрузить данные для прогноза.")
+        return
+    show_forecast(network, resources, filtered["id"])
+
+
 if single_office is not None:
     show_office_values(filtered, resources, last_month)
-    show_forecast(forecast_network, resources, filtered["id"])
+    render_requested_forecast()
 
     if identity["role"] == AccessLevel.MANAGER:
         st.divider()
@@ -1223,7 +1236,7 @@ unit_metrics = (
     + [f"{name} - расход на посетителя" for name in resources]
 )
 
-show_forecast(forecast_network, resources, filtered["id"])
+render_requested_forecast()
 
 st.subheader("Удельные показатели по сети")
 unit_metric = st.selectbox("Удельный показатель", unit_metrics)

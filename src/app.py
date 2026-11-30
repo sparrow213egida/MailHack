@@ -1,9 +1,10 @@
 from contextlib import closing
 import os
+import sqlite3
 from pathlib import Path
 
 import click
-from flask import Flask
+from flask import Flask, g, jsonify, render_template, request, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from models import AccessLevel
@@ -57,6 +58,24 @@ def create_app(config: dict | None = None) -> Flask:
             conn.execute("INSERT INTO access_grants(user_id,role) VALUES (?,?)",
                          (user["id"], AccessLevel.ADMINISTRATOR))
         click.echo("Доступ администратора назначен.")
+
+    @app.errorhandler(sqlite3.OperationalError)
+    def handle_database_error(error):
+        error_code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if error_code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise error
+        connection = g.get("auth_db")
+        if connection is not None and connection.in_transaction:
+            connection.rollback()
+        app.logger.warning("SQLite busy on %s %s: %s", request.method, request.path, error)
+        headers = {"Retry-After": "3", "Cache-Control": "no-store"}
+        if request.blueprint == "meter_api":
+            return jsonify(error="database_busy"), 503, headers
+        page = render_template(
+            "database_busy.html",
+            back_url=url_for("auth.login" if request.blueprint == "auth" else "postal.choose_office"),
+        )
+        return page, 503, headers
 
     @app.errorhandler(NotImplementedError)
     def handle_stub(error: NotImplementedError) -> tuple[dict[str, str], int]:

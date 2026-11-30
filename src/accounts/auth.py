@@ -20,6 +20,9 @@ from models import AccessLevel
 auth = Blueprint("auth", __name__)
 REGISTRATION_NOTICE = "mailhack_registered"
 SESSION_SECONDS = 60 * 60
+DEFERRED_POSTAL_WRITES = {
+    "postal.import_monthly", "postal.import_meter_readings", "postal.office_card",
+}
 DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
 
@@ -69,13 +72,25 @@ def load_identity():
         return
     if request.blueprint == "auth":
         request.max_content_length = 32 * 1024
-    if request.blueprint == "postal" and request.method in {"POST", "PATCH"}:
+    if (request.blueprint == "postal" and request.method in {"POST", "PATCH"}
+            and request.endpoint not in DEFERRED_POSTAL_WRITES):
         # Check membership and update under the same transaction.
         get_db().execute("BEGIN IMMEDIATE")
     token = request.cookies.get(COOKIE, "")
     g.identity = session_identity(get_db(), token)
     if request.blueprint == "postal" and not signed_in():
         return redirect(url_for("auth.login"))
+
+
+def begin_upload_write():
+    """Recheck the session and CSRF under the write lock after parsing the upload."""
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    g.identity = session_identity(conn, request.cookies.get(COOKIE, ""))
+    if not signed_in():
+        abort(403)
+    validate_csrf()
+    return conn
 
 
 def signed_in() -> bool:
