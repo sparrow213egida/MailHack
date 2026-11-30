@@ -3,6 +3,7 @@
 <p><a href="{{ url_for('postal.choose_office') }}">Личный кабинет</a></p>
 <h1>Отделение № {{ office_id }}</h1>
 <p>{{ region }}</p>
+<p><a href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания и расход</a></p>
 {% if can_edit %}
 <h2>{{ "Редактировать карточку" if card else "Заполнить карточку" }}</h2>
 <form method="post" enctype="multipart/form-data">
