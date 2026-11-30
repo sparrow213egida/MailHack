@@ -53,6 +53,7 @@ def render_navigation(csrf, can_import):
     st.sidebar.html(
         '<nav class="mailhack-dashboard-links" aria-label="Навигация">'
         '<a class="mailhack-dashboard-link" href="/" target="_self">Личный кабинет и задачи</a>'
+        '<a class="mailhack-dashboard-link" href="/manual" target="_self">Руководство</a>'
         f"{import_link}</nav>"
     )
 

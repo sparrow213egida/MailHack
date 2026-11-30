@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Руководство пользователя · MailHack{% endblock %}
+{% block content %}
+<h1>Руководство пользователя</h1>
+{% if role_guide %}
+<section class="panel">{{ role_guide }}</section>
+{% elif start_guide %}
+<section class="panel">{{ start_guide }}</section>
+{% else %}
+<section class="panel">
+  <h2>Доступ пока не назначен</h2>
+  <p>Сообщите свой логин руководителю или администратору, чтобы получить доступ. Если вам нужна роль регионального менеджера, обратитесь к администратору.</p>
+</section>
+{% endif %}
+{% endblock %}

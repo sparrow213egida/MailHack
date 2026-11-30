@@ -2,21 +2,52 @@ import hmac
 import secrets
 import time
 import unicodedata
+from pathlib import Path
 
 from flask import (
     Blueprint, abort, current_app, g, make_response, redirect, render_template,
     request, url_for,
 )
+from markdown_it import MarkdownIt
+from markupsafe import Markup
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from accounts.access import COOKIE, dashboard_scope, session_identity, token_digest
 from database import connect
+from models import AccessLevel
 
 
 auth = Blueprint("auth", __name__)
 REGISTRATION_NOTICE = "mailhack_registered"
 SESSION_SECONDS = 60 * 60
 DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
+
+
+MANUAL_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "manual"
+MANUAL_BY_ROLE = {
+    AccessLevel.BRANCH_EMPLOYEE: "employee.md",
+    AccessLevel.MANAGER: "manager.md",
+    AccessLevel.FACILITIES_SERVICE: "facilities.md",
+    AccessLevel.REGIONAL_MANAGER: "regional.md",
+    AccessLevel.ADMINISTRATOR: "admin.md",
+}
+
+
+@auth.get("/manual")
+def manual():
+    authenticated = signed_in()
+    role = g.identity["role"] if authenticated else None
+    role_file = MANUAL_BY_ROLE.get(role)
+    markdown = MarkdownIt("commonmark", {"html": False})
+
+    def render_guide(filename):
+        return Markup(markdown.render((MANUAL_DIRECTORY / filename).read_text(encoding="utf-8")))
+
+    return render_template(
+        "manual.html",
+        role_guide=render_guide(role_file) if role_file else None,
+        start_guide=None if authenticated else render_guide("start.md"),
+    )
 
 
 def get_db():
