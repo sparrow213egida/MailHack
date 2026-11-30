@@ -51,6 +51,14 @@ def init_db(conn: sqlite3.Connection) -> None:
                 payload TEXT NOT NULL,
                 PRIMARY KEY (office, month)
             );
+            CREATE TABLE IF NOT EXISTS office_attendance (
+                office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                visitor_count INTEGER NOT NULL CHECK(visitor_count BETWEEN 0 AND 1000000000),
+                CHECK(start_date <= end_date AND substr(start_date, 1, 7) = substr(end_date, 1, 7)),
+                PRIMARY KEY (office, start_date, end_date)
+            );
             CREATE TABLE IF NOT EXISTS access_grants (
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                 role INTEGER NOT NULL CHECK(role BETWEEN 0 AND 4),
@@ -165,17 +173,23 @@ def init_db(conn: sqlite3.Connection) -> None:
             """)
         if version < 7:
             conn.execute("ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
-        if version < 8:
+        if version < 9:
+            if version == 8:
+                conn.execute("ALTER TABLE office_tariffs RENAME TO office_tariffs_before_v9")
             conn.execute("""
                 CREATE TABLE office_tariffs (
                     office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
                     month TEXT NOT NULL,
                     resource TEXT NOT NULL,
-                    rate TEXT NOT NULL,
+                    rate TEXT,
                     PRIMARY KEY (office, month, resource)
                 )
             """)
-            conn.execute("PRAGMA user_version = 8")
+            if version == 8:
+                conn.execute("""INSERT INTO office_tariffs(office, month, resource, rate)
+                                SELECT office, month, resource, rate FROM office_tariffs_before_v9""")
+                conn.execute("DROP TABLE office_tariffs_before_v9")
+            conn.execute("PRAGMA user_version = 9")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:

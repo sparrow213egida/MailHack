@@ -18,7 +18,9 @@ from analytics.analytics_data import (
     office_catalog, real_data_rows, scoped_office_ids,
 )
 from analytics.dashboard_series import add_anomaly_flags, calendar_lags, monthly_value_series
-from analytics.dashboard_views import render_navigation, show_dashboard_table, show_office_values
+from analytics.dashboard_views import (
+    format_numeric_axis, render_navigation, show_dashboard_table, show_office_values,
+)
 from analytics.forecast_section import show_forecast
 from metering.meter_data import OFFICE_TOTAL_METER, RESOURCES
 from catalog.office_filters import LABELS, OFFICE_FILTERS
@@ -217,21 +219,22 @@ def load_data(source, data_scope, requested_office=None):
     if raw_dataframe.empty:
         return raw_dataframe, {}, readings, skipped_readings
     raw_dataframe["id"] = office_ids.loc[raw_dataframe.index]
-    for column, field in (("Регион", "region"), ("Площадь участка", "area_m2"),
-                          ("Адрес", "address"), ("Этажей", "floors")):
-        card_values = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
-        if column in raw_dataframe:
-            raw_dataframe[column] = card_values.combine_first(raw_dataframe[column])
-        else:
-            raw_dataframe[column] = card_values
-    for column, field in (("Городское или сельское", "territory"),
-                          ("Открытые и закрытые", "status")):
-        from_card = raw_dataframe["id"].map({office: card[f"card_{field}"] for office, card in catalog.items()})
-        fallback = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
-        source_values = raw_dataframe.get(column, pd.Series(index=raw_dataframe.index, dtype="string"))
-        source_values = source_values.astype("string").str.strip().str.casefold()
-        source_values = source_values.mask(source_values.isin(["", "не указано"]))
-        raw_dataframe[column] = from_card.combine_first(source_values).combine_first(fallback)
+    if source == "real":
+        for column, field in (("Регион", "region"), ("Площадь участка", "area_m2"),
+                              ("Адрес", "address"), ("Этажей", "floors")):
+            card_values = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
+            if column in raw_dataframe:
+                raw_dataframe[column] = card_values.combine_first(raw_dataframe[column])
+            else:
+                raw_dataframe[column] = card_values
+        for column, field in (("Городское или сельское", "territory"),
+                              ("Открытые и закрытые", "status")):
+            from_card = raw_dataframe["id"].map({office: card[f"card_{field}"] for office, card in catalog.items()})
+            fallback = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
+            source_values = raw_dataframe.get(column, pd.Series(index=raw_dataframe.index, dtype="string"))
+            source_values = source_values.astype("string").str.strip().str.casefold()
+            source_values = source_values.mask(source_values.isin(["", "не указано"]))
+            raw_dataframe[column] = from_card.combine_first(source_values).combine_first(fallback)
     panel, resources, skipped_dates = prepare_dataframe(raw_dataframe)
     return panel, resources, readings, skipped_readings + skipped_dates
 
@@ -1216,6 +1219,7 @@ def show_monthly_trend(column, empty_message, *, y_label=None, title=None):
         xaxis=dict(type="date", tickmode="auto", nticks=10, tickformat="%m.%Y"),
         yaxis_title=y_label or column,
     )
+    format_numeric_axis(figure)
     st.plotly_chart(figure, use_container_width=True)
 
 
@@ -1240,6 +1244,8 @@ render_requested_forecast()
 
 st.subheader("Удельные показатели по сети")
 unit_metric = st.selectbox("Удельный показатель", unit_metrics)
+if unit_metric.endswith("на посетителя"):
+    st.caption("В расчёт входят отделения с известным положительным числом посетителей за месяц.")
 show_monthly_trend(unit_metric, "За выбранный период нет данных для этого показателя.")
 
 st.divider()
@@ -1252,7 +1258,7 @@ for config in resources.values():
 last_aggregate = last_aggregate[last_month_has_reading].copy()
 aggregate_specification = {
     "Площадь участка": ("Площадь участка", "mean"),
-    "Кол-во посетителей": ("Кол-во посетителей", "sum"),
+    "Кол-во посетителей": ("Кол-во посетителей", lambda values: values.sum(min_count=1)),
 }
 
 for name, config in resources.items():
@@ -1274,7 +1280,7 @@ for name, config in resources.items():
     usage_column = config["usage"]
     cost_column = f"Суммарная стоимость {name}"
     area = ranked["Площадь участка"].replace(0, np.nan)
-    visitors = ranked["Кол-во посетителей"].replace(0, np.nan)
+    visitors = ranked["Кол-во посетителей"].where(ranked["Кол-во посетителей"].gt(0))
     ranked[f"{name} - ₽ на м²"] = ranked[cost_column] / area
     ranked[f"{name} - ₽ на посетителя"] = ranked[cost_column] / visitors
     ranked[f"{name} - расход на м²"] = ranked[usage_column] / area
@@ -1294,59 +1300,95 @@ with control_columns[1]:
         ["Наибольшие значения", "Наименьшие значения"],
         horizontal=False,
     )
-with control_columns[2]:
-    top_n = st.number_input("Количество отделений", min_value=3, max_value=100, value=10, step=1)
 with control_columns[3]:
     color_option = st.selectbox(
         "Группировка цвета",
         ["Без группировки", "Регион", "Городское или сельское", "Открытые и закрытые"],
     )
 
-ranked_data = ranked.dropna(subset=[selected_metric]).copy()
-ascending = rank_direction == "Наименьшие значения"
-ranked_data = ranked_data.sort_values(selected_metric, ascending=ascending).head(int(top_n))
-
-if ranked_data.empty:
-    st.info("Нет значений для выбранного показателя.")
+show_zero_rank = st.checkbox("Показывать отделения с нулевым значением")
+if selected_metric.endswith("на посетителя"):
+    st.caption("Отделения с нулевой или неизвестной посещаемостью не входят в этот рейтинг.")
+ranked_data = ranked.dropna(subset=[selected_metric])
+if not show_zero_rank:
+    ranked_data = ranked_data.loc[ranked_data[selected_metric].ne(0)]
+available_offices = len(ranked_data)
+if not available_offices:
+    with control_columns[2]:
+        st.markdown("Количество отделений")
+        st.caption("Доступно 0")
+    st.info("Нет значений для выбранного показателя с учётом фильтра.")
 else:
+    count_key = "rank_office_count"
+    st.session_state[count_key] = min(st.session_state.get(count_key, 10), available_offices)
+    with control_columns[2]:
+        top_n = st.number_input("Количество отделений", min_value=1, max_value=available_offices,
+                                value=None, step=1, key=count_key)
+    ascending = rank_direction == "Наименьшие значения"
+    ranked_data = ranked_data.sort_values(selected_metric, ascending=ascending).head(top_n)
+    page_size = 12
+    page_count = (top_n + page_size - 1) // page_size
+    page = 1
+    if page_count > 1:
+        page_key = "rank_page"
+        st.session_state[page_key] = min(st.session_state.get(page_key, 1), page_count)
+        page = st.number_input("Страница графика", min_value=1, max_value=page_count,
+                               value=None, step=1, key=page_key)
+    start = (page - 1) * page_size
+    visible_ranks = ranked_data.iloc[start:start + page_size]
+    st.caption(
+        f"Места {start + 1}–{start + len(visible_ranks)} из {top_n}. "
+        f"По выбранному показателю доступно {available_offices} отделений."
+    )
     color_column = None if color_option == "Без группировки" else color_option
-    ordered_ids = ranked_data["id"].tolist()
+    ordered_ids = visible_ranks["id"].tolist()
+    hover_data = {
+        "Регион": True,
+        "Городское или сельское": True,
+        "Открытые и закрытые": True,
+        "Площадь участка": ":.6~g",
+        "Кол-во посетителей": ":,.0f",
+        selected_metric: ":.2f",
+    }
+    resource_name = selected_metric.split(" - ", 1)[0]
+    if resource_name in resources:
+        hover_data[resources[resource_name]["usage"]] = ":.6~g"
+        hover_data[f"Суммарная стоимость {resource_name}"] = ":,.2f"
     figure = px.bar(
-        ranked_data,
-        x="id",
-        y=selected_metric,
+        visible_ranks,
+        x=selected_metric,
+        y="id",
+        orientation="h",
         color=color_column,
-        text_auto=".2f",
-        hover_data={
-            "id": True,
-            "Регион": True,
-            "Городское или сельское": True,
-            "Открытые и закрытые": True,
-            "Площадь участка": ":.1f",
-            "Кол-во посетителей": ":,.0f",
-            selected_metric: ":.2f",
-        },
+        hover_data=hover_data,
         title=f"{rank_direction}: {selected_metric}",
     )
-    figure.update_xaxes(
+    figure.update_yaxes(
         type="category",
         categoryorder="array",
         categoryarray=ordered_ids,
-        title="ID отделения",
+        autorange="reversed",
+        title=None,
+        automargin=True,
     )
-    figure.update_yaxes(title=selected_metric)
-    figure.update_traces(textposition="outside")
+    figure.update_xaxes(rangemode="tozero")
+    format_numeric_axis(figure, axis="x")
+    figure.update_layout(
+        height=150 + 30 * len(visible_ranks),
+        legend=dict(orientation="h", y=1.02, yanchor="bottom"),
+    )
     st.plotly_chart(figure, use_container_width=True)
 
 st.subheader("Потенциальная экономия по отделениям")
 saving_columns = [f"{name} - потенциальная экономия, ₽" for name in resources]
 ranked["Итого потенциальная экономия, ₽"] = ranked[saving_columns].sum(axis=1, min_count=1)
-savings_ranking = ranked[
-    ["id", "Регион", "Итого потенциальная экономия, ₽"]
-].sort_values("Итого потенциальная экономия, ₽", ascending=False).head(20)
-savings_ranking = savings_ranking.rename(columns={
+show_zero_savings = st.checkbox("Показывать отделения с нулевой экономией")
+savings_total = "Итого потенциальная экономия, ₽"
+savings_ranking = ranked[["id", "Регион", savings_total]].dropna(subset=[savings_total])
+if not show_zero_savings:
+    savings_ranking = savings_ranking.loc[savings_ranking[savings_total].ne(0)]
+savings_ranking = savings_ranking.nlargest(20, savings_total).rename(columns={
     "id": "ID отделения",
-    "Итого потенциальная экономия, ₽": "Потенциальная экономия, ₽",
+    savings_total: "Потенциальная экономия, ₽",
 })
-savings_ranking=savings_ranking[savings_ranking["Потенциальная экономия, ₽"]>0]
 show_dashboard_table(savings_ranking, use_container_width=True)

@@ -58,6 +58,16 @@ def render_navigation(csrf, can_import):
     )
 
 
+def format_numeric_axis(figure, *, axis="y"):
+    update_axis = figure.update_xaxes if axis == "x" else figure.update_yaxes
+    update_axis(
+        automargin=True,
+        tickmode="auto",
+        nticks=7,
+        tickformatstops=[dict(dtickrange=[1000, None], value="~s")],
+    )
+
+
 def show_dashboard_table(data, **options):
     st.dataframe(data, hide_index=True, column_config={"_index": "ID"}, **options)
 
@@ -81,15 +91,32 @@ def show_office_values(filtered, resources, last_month):
         })
 
     st.subheader(f"Показатели отделения за {last_month:%m.%Y}")
-    show_dashboard_table(pd.DataFrame(snapshot))
+    show_zero = st.checkbox("Показывать ресурсы и месяцы с нулевым расходом")
+    snapshot_data = pd.DataFrame(snapshot)
+    if not show_zero:
+        snapshot_data = snapshot_data.loc[~snapshot_data["Расход"].eq(0)]
+    show_dashboard_table(snapshot_data)
     st.subheader("Расход и стоимость по месяцам")
     resource = st.selectbox("Ресурс", list(resources))
     usage_column = resources[resource]["usage"]
     cost_column = f"Суммарная стоимость {resource}"
-    rows = filtered.loc[filtered[usage_column].notna(), ["Месяц", usage_column, cost_column]].copy()
+    visitors_column = "Кол-во посетителей"
+    rows = filtered.loc[filtered[usage_column].notna(),
+                        ["Месяц", usage_column, cost_column, visitors_column]].copy()
     if rows.empty:
         st.info("За выбранный период по этому ресурсу нет замеров.")
         return
+    if not show_zero:
+        rows = rows.loc[rows[usage_column].ne(0)]
+        if rows.empty:
+            st.info("Все замеры по этому ресурсу за выбранный период равны нулю.")
+            return
     rows = rows.sort_values("Месяц", ascending=False)
     rows["Месяц"] = rows["Месяц"].dt.strftime("%m.%Y")
-    show_dashboard_table(rows.rename(columns={usage_column: "Расход", cost_column: "Стоимость, ₽"}))
+    visitors = rows[visitors_column]
+    cost_per_visitor = rows[cost_column] / visitors.where(visitors.gt(0))
+    rows["₽ на посетителя"] = cost_per_visitor.map(lambda value: "—" if pd.isna(value) else f"{value:.2f}")
+    show_dashboard_table(rows.rename(columns={
+        usage_column: "Расход", cost_column: "Стоимость, ₽", visitors_column: "Посетители",
+    }))
+    st.caption("Показатель на посетителя не рассчитывается, если число посетителей за месяц равно нулю или неизвестно.")

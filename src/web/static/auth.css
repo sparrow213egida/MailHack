@@ -38,6 +38,7 @@ a:hover { color: #ffacac; }
   padding-inline: clamp(1rem, 4vw, 2.5rem);
 }
 .site-actions { margin-left: auto; }
+.form-error { color: var(--accent-text); overflow-wrap: anywhere; }
 .import-panel > summary.button { margin-block: .65rem; }
 .import-panel:target { scroll-margin-top: 4.5rem; }
 .facility-field { display: grid; gap: .55rem; margin: 0; padding: .7rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
@@ -230,6 +231,9 @@ figure { margin: 0; }
 
 .task-period { align-items: end; margin-bottom: .6rem; }
 .task-period-form { align-items: end; }
+.tariff-months { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .45rem; }
+.tariff-history { margin-block-start: .5rem; }
+[id^="tariff-"] { scroll-margin-top: 5rem; }
 .task-table-scroll { overflow-x: auto; }
 .task-occurrences { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .task-occurrences th, .task-occurrences td { padding: .3rem .55rem; border-bottom: 1px solid var(--line); }

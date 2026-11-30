@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from analytics.dashboard_views import format_numeric_axis
 from analytics.usage_forecast import (
     MIN_LEVEL_MONTHS, MODEL_RESOURCES, YEAR, complete_months, forecast_resource, monthly_totals,
 )
@@ -33,6 +34,7 @@ def forecast_figure(fact, totals, usage_column):
         yaxis=dict(title=usage_column, rangemode="tozero"),
         legend=dict(orientation="h", y=1.1),
     )
+    format_numeric_axis(figure)
     return figure
 
 
