@@ -233,7 +233,8 @@ def load_data(source, data_scope, requested_office=None):
     return panel, resources, readings, skipped_readings + skipped_dates
 
 
-def build_feature_matrix(dataframe, usage_column):
+
+def build_feature_matrix(dataframe, usage_column, use_heating_season=False):
     ordered = dataframe.sort_values(["id", "Месяц"]).copy()
     features = calendar_lags(ordered, {
         usage_column: {f"Лаг {lag}": lag for lag in range(1, 7)},
@@ -244,6 +245,12 @@ def build_feature_matrix(dataframe, usage_column):
     month_number = ordered["Месяц"].dt.month.astype(float)
     features["Месяц sin"] = np.sin(2 * np.pi * month_number / 12)
     features["Месяц cos"] = np.cos(2 * np.pi * month_number / 12)
+
+    # Этот признак добавляется только для газа и тепла.
+    if use_heating_season:
+        features["Отопительный сезон"] = (
+            ordered["Месяц"].dt.month.isin([11, 12, 1, 2, 3])
+        ).astype(float)
 
     categorical = ordered[
         ["Регион", "Городское или сельское", "Открытые и закрытые"]
@@ -257,6 +264,7 @@ def build_feature_matrix(dataframe, usage_column):
     features = pd.concat([features, encoded], axis=1)
     features = features.replace([np.inf, -np.inf], np.nan)
     return features.astype(float)
+
 
 
 def fit_and_predict_month(features, target, train_indices, test_indices):
@@ -284,6 +292,51 @@ def fit_and_predict_month(features, target, train_indices, test_indices):
     return np.maximum(predictions, 0)
 
 
+def fit_and_predict_heating_resource(
+    features,
+    target,
+    result,
+    train_indices,
+    test_indices,
+    min_train_months,
+):
+    heating_months = [11, 12, 1, 2, 3]
+
+    test_month = pd.Timestamp(result.loc[test_indices[0], "Месяц"])
+    test_is_heating = test_month.month in heating_months
+
+    train_month_numbers = result.loc[train_indices, "Месяц"].dt.month
+    same_season_mask = train_month_numbers.isin(heating_months)
+
+    if not test_is_heating:
+        same_season_mask = ~same_season_mask
+
+    seasonal_train_indices = np.asarray(train_indices)[
+        same_season_mask.to_numpy()
+    ]
+
+    # Для сезонной модели нужно несколько месяцев истории
+    # и достаточное количество наблюдений.
+    seasonal_month_count = (
+        result.loc[seasonal_train_indices, "Месяц"].nunique()
+        if len(seasonal_train_indices)
+        else 0
+    )
+
+    if seasonal_month_count >= min(3, min_train_months) and len(seasonal_train_indices) >= 10:
+        selected_train_indices = seasonal_train_indices
+    else:
+        # Если истории режима мало — используем прежнюю общую модель.
+        selected_train_indices = train_indices
+
+    return fit_and_predict_month(
+        features,
+        target,
+        selected_train_indices,
+        test_indices,
+    )
+
+
 @st.cache_data(ttl=MODEL_TTL_SECONDS, show_spinner="Проводим помесячную временную проверку моделей...")
 def calculate_walk_forward_predictions(panel, resources, min_train_months):
     result = panel.sort_values(["id", "Месяц"]).reset_index(drop=True).copy()
@@ -296,7 +349,12 @@ def calculate_walk_forward_predictions(panel, resources, min_train_months):
         groups = list(result.loc[observed].groupby("Месяц", sort=True).groups.values())
         predictions = np.full(len(result), np.nan, dtype=float)
         if len(groups) > min_train_months:
-            features = build_feature_matrix(result, usage_column)
+            use_heating_season = name in ("Тепло", "Газ")
+            features = build_feature_matrix(
+                result,
+                usage_column,
+                use_heating_season=use_heating_season,
+            )
             ordered_indices = np.concatenate(groups)
             month_boundaries = np.cumsum([len(group) for group in groups])
             for month_index in range(min_train_months, len(groups)):
@@ -305,9 +363,24 @@ def calculate_walk_forward_predictions(panel, resources, min_train_months):
                     continue
                 test_indices = groups[month_index]
                 try:
-                    predictions[test_indices] = fit_and_predict_month(
-                        features, target, ordered_indices[:train_end], test_indices,
-                    )
+                    train_indices = ordered_indices[:train_end]
+
+                    if use_heating_season:
+                        predictions[test_indices] = fit_and_predict_heating_resource(
+                            features,
+                            target,
+                            result,
+                            train_indices,
+                            test_indices,
+                            min_train_months,
+                        )
+                    else:
+                        predictions[test_indices] = fit_and_predict_month(
+                            features,
+                            target,
+                            train_indices,
+                            test_indices,
+                        )
                 except (ValueError, np.linalg.LinAlgError):
                     continue
 
