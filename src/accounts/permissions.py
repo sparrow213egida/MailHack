@@ -151,7 +151,7 @@ def add_office():
     office = request.form.get("office", "").strip()
     region = request.form.get("region", "").strip()
     if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", office) and 1 <= len(region) <= 128):
-        abort(400, "Укажите ID отделения и регион из источника статистики.")
+        abort(400, "Укажите ID отделения и регион.")
     with get_db() as conn:
         if conn.execute("SELECT 1 FROM deleted_regions WHERE name=?", (region,)).fetchone():
             abort(409, "Этот регион удалён. Сначала добавьте его заново в справочник.")

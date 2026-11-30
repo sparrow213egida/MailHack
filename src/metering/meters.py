@@ -8,8 +8,12 @@ from flask import (
     request, url_for,
 )
 
+from accounts.access import dashboard_scope
 from accounts.auth import get_db, validate_csrf
-from metering.meter_data import FIELDS, KINDS, READING_FIELDS, RESOURCES, find_reading, parse_reading, reading_by_id, save_reading
+from metering.meter_data import (
+    FIELDS, KINDS, OFFICE_TOTAL_METER, READING_FIELDS, RESOURCES,
+    find_reading, parse_reading, reading_by_id, save_reading,
+)
 from metering.meter_files import MAX_UPLOAD_BYTES, export_file, read_rows
 from models import AccessLevel
 from accounts.permissions import require_office
@@ -48,7 +52,8 @@ def list_rows(conn, office_id, limit=-1, offset=0, *, archived=False):
 
 def display_context(office_id):
     return {"office_id": office_id, "resources": RESOURCES, "kinds": KINDS,
-            "can_write": g.identity["role"] in WRITERS,
+            "office_total_meter": OFFICE_TOTAL_METER, "can_write": g.identity["role"] in WRITERS,
+            "can_view_dashboard": bool(dashboard_scope(g.identity)),
             "can_rollback": g.identity["role"] == AccessLevel.MANAGER}
 
 
@@ -59,9 +64,10 @@ def can_write(office_id):
     validate_csrf()
 
 
-def parsed_form():
+def parsed_form(meter_id=OFFICE_TOTAL_METER):
     try:
         fields = request.form.to_dict()
+        fields.setdefault("meter_id", meter_id)
         for name in ("period_start", "measured_at"):
             value = fields.get(name, "").strip()
             if DISPLAY_DATE.fullmatch(value):
@@ -132,7 +138,7 @@ def meter_reading(office_id, reading_id):
         check_revision(current)
         if current["deleted"]:
             abort(409, "Запись в архиве. Сначала восстановите её.")
-        return update_reading(conn, office_id, current, parsed_form(), "manual")
+        return update_reading(conn, office_id, current, parsed_form(current["meter_id"]), "manual")
 
     history = [
         {**row, "before": json.loads(row["before_json"] or "null"), "after": json.loads(row["after_json"])}

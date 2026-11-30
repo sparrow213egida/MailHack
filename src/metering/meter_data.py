@@ -5,8 +5,9 @@ from decimal import Decimal, InvalidOperation
 
 from flask import abort
 
+OFFICE_TOTAL_METER = "office-total"
 FIELDS = ("meter_id", "resource", "kind", "period_start", "measured_at", "value")
-KINDS = {"reading": "Показание счётчика", "consumption": "Расход за период"}
+KINDS = {"reading": "Накопительное показание", "consumption": "Расход за период"}
 RESOURCES = {
     "electricity": ("Электроэнергия", "кВт·ч"),
     "cold_water": ("Холодная вода", "м³"),

@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from accounts.access import COOKIE, dashboard_scope, session_identity
+from analytics.analytics_data import active_meter_rows, real_data_rows
 from app import create_app
 from database import connect
 
@@ -69,6 +70,12 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.grant("manager", "other", 0, office="002"), 403)
         self.assertEqual(self.grant("regional", "other", 1, office="003"), 403)
         self.assertEqual(self.clients["regional"].get("/offices/003/dashboard").status_code, 403)
+        employee = self.clients["employee"]
+        for path in ("/dashboard", "/offices/OFF-0001/dashboard", "/offices/002/dashboard"):
+            self.assertEqual(employee.get(path).status_code, 403, path)
+        for path in ("/", "/offices/OFF-0001/usage", "/offices/OFF-0001/tariffs"):
+            self.assertNotIn(b"/dashboard", employee.get(path).data, path)
+        self.assertIn(b'action="/logout"', employee.get("/offices/OFF-0001").data)
         self.assertEqual(self.grant("admin", "other", 0, office="003"), 303)
         self.assertEqual(self.grant("manager", "other", 0, office="OFF-0001"), 403)
         self.assertEqual(self.grant("manager", "facilities", "revoke"), 303)
@@ -98,7 +105,7 @@ class AuthorizationTests(unittest.TestCase):
         journal = office + "/journal"
         calendar = office + "/calendar"
         task = {"description": "Проверить журнал", "assignee": self.ids["facilities"],
-                "first_at": "2027-01-31T10:00", "unit": "months", "interval": "1"}
+                "first_at": "31.01.2027 10:00", "unit": "months", "interval": "1"}
         self.assertEqual(self.post("employee", journal, **task), 403)
         for fields in ({"first_at": ""}, {"interval": "0"}, {"unit": "invalid"}):
             self.assertEqual(self.post("manager", journal, **{**task, **fields}), 400)
@@ -115,7 +122,8 @@ class AuthorizationTests(unittest.TestCase):
         march = "?view=month&date=2027-03-01"
         client = self.clients["employee"]
         self.assertEqual(self.clients["other"].get(calendar + february).status_code, 403)
-        self.assertEqual(client.get(calendar + "?view=week&date=2027-02-30").status_code, 400)
+        self.assertEqual(client.get(calendar + "?view=week&date=30.02.2027").status_code, 400)
+        self.assertEqual(client.get(calendar + "?view=week&date=28.02.2027").status_code, 200)
         first = "2027-01-31T10:00"
         second = "2027-02-28T10:00"
         page = client.get(journal + february)
@@ -175,7 +183,7 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_office_card_and_private_photo(self):
         office = "/offices/OFF-0001"
-        details = {"address": "Почтовая, 1", "office_type": "Городское",
+        details = {"address": "Почтовая, 1",
                    "area_m2": "81.25", "floors": "2", "opening_hours": "Пн–Пт 9–18",
                    "responsible": "Начальник — Иванов"}
         self.assertEqual(self.post("employee", office, **details), 403)
@@ -184,7 +192,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIn("Начальник — Иванов".encode(), self.clients["employee"].get(office).data)
         self.assertEqual(self.post("manager", office, **{**details, "floors": "3"}), 303)
         self.assertIn("Почтовая, 1".encode(), self.clients["admin"].get(
-            "/", query_string={"region": "north", "type": "Городское"}).data)
+            "/", query_string={"region": "north"}).data)
         self.assertNotIn("Почтовая, 1".encode(), self.clients["admin"].get(
             "/", query_string={"region": "south"}).data)
         photo = BytesIO()
@@ -200,6 +208,10 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.clients["manager"].get(photo_url).status_code, 404)
 
     def test_multiple_facility_offices(self):
+        form = self.clients["regional"].get("/").data
+        self.assertIn(b'data-select-region', form)
+        self.assertIn(b'type="checkbox" name="office" value="002"', form)
+        self.assertNotIn(b'type="checkbox" name="office" value="003"', form)
         self.assertEqual(self.grant("regional", "facilities", 2, office=["OFF-0001", "002"]), 303)
         self.assertEqual(self.grant("manager", "facilities", 2, office="003"), 403)
         facility = self.clients["facilities"]
@@ -231,6 +243,68 @@ class AuthorizationTests(unittest.TestCase):
         with closing(connect(self.path)) as conn:
             task = conn.execute("SELECT assignee, completed_by FROM tasks").fetchone()
             self.assertEqual(tuple(task), (None, self.ids["other"]))
+
+    def test_office_tariff_overrides_import_and_can_be_reset(self):
+        url = "/offices/OFF-0001/tariffs"
+        january = {"month": "2026-01", "resource": "gas"}
+        edit = {**january, "action": "save", "rate": "9,25"}
+        self.assertEqual(self.post("employee", url, **edit), 403)
+        self.assertEqual(self.post("facilities", url, **edit), 403)
+        self.assertEqual(self.post("manager", "/offices/002/tariffs", **edit), 403)
+        self.assertEqual(self.post("regional", "/offices/003/tariffs", **edit), 403)
+        for invalid in ({"month": "202601-01"}, {"resource": "unknown"}, {"rate": "-1"}):
+            self.assertEqual(self.post("manager", url, **{**edit, **invalid}), 400)
+
+        # Enter the tariff before the first readings arrive.
+        self.assertEqual(self.post("manager", url, **edit), 303)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(real_data_rows(conn, {"OFF-0001"}, []), [])
+        csv = ("id,Дата замера,Регион,Кол-во газа,Стоимость газа в регионе\n"
+               "OFF-0001,2026-01-01,north,10,7\nOFF-0001,2026-02-01,north,15,8\n").encode()
+        self.assertEqual(self.post("regional", "/dashboard/import", file=(BytesIO(csv), "rates.csv")), 200)
+        self.assertEqual(self.post("employee", "/offices/OFF-0001/usage", resource="gas", kind="consumption",
+                                   period_start="01.01.2026 00:00:00", measured_at="01.02.2026 00:00:00",
+                                   value="120"), 303)
+
+        def values():
+            with closing(connect(self.path)) as conn:
+                scoped = {"OFF-0001"}
+                return {row["Дата замера"]: (row["Кол-во газа"], row["Стоимость газа в регионе"])
+                        for row in real_data_rows(conn, scoped, active_meter_rows(conn, scoped))}
+
+        self.assertEqual(values(), {"2026-01-01": (120, 9.25), "2026-02-01": (15, 8)})
+        page = self.clients["manager"].get(url, query_string={"month": "2026-01"})
+        self.assertIn(b'value="9.25"', page.data)
+        self.assertIn(b'value="reset"', page.data)
+        readonly = self.clients["employee"].get(url, query_string={"month": "2026-01"})
+        self.assertNotIn(b'name="rate"', readonly.data)
+        self.assertEqual(self.post("regional", url, **{**edit, "rate": "0"}), 303)
+        self.assertEqual(values()["2026-01-01"], (120, 0))
+        self.assertEqual(self.post("manager", url, **january, action="reset"), 303)
+        self.assertEqual(values()["2026-01-01"], (120, 7))
+
+    def test_manual_office_total_reaches_office_statistics(self):
+        meter_url = "/offices/OFF-0001/usage"
+        client = self.clients["employee"]
+        page = client.get(meter_url).data
+        self.assertNotIn(b'name="meter_id"', page)
+        self.assertIn(b'data-date-mask="seconds"', page)
+        totals = {"resource": "gas", "kind": "consumption",
+                  "period_start": "11.01.2026 00:00:00", "measured_at": "21.01.2026 00:00:00"}
+        self.assertEqual(self.post("employee", meter_url, **totals, value="100"), 303)
+        legacy = {**totals, "period_start": "01.01.2026 00:00:00", "meter_id": "M1"}
+        self.assertEqual(self.post("manager", meter_url, **legacy, value="40"), 303)
+        self.assertEqual(self.post("employee", meter_url, **{**totals, "measured_at": "21.01.202626 00:00:00"},
+                                   value="7"), 400)
+        self.assertIn("Сумма по отделению".encode(), client.get(meter_url).data)
+        dashboard = self.clients["manager"].get("/offices/OFF-0001/dashboard?source=real")
+        self.assertEqual(dashboard.status_code, 302)
+        self.assertIn("source=real", dashboard.location)
+        with closing(connect(self.path)) as conn:
+            offices = {"OFF-0001"}
+            rows = real_data_rows(conn, offices, active_meter_rows(conn, offices))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Кол-во газа"], 120)
 
     def test_meter_history_import_export_and_api(self):
         self.assertEqual(self.grant("admin", "facilities", 2, office="002"), 303)
@@ -333,10 +407,11 @@ class AuthorizationTests(unittest.TestCase):
         self.assertNotIn(b'href="/offices/OFF-0001"', page)
         self.assertEqual(self.post("manager", "/offices/OFF-0001", address="Post Street 1",
                                    area_m2="100", floors="1", opening_hours="9-17",
-                                   office_type="A", territory="село", status="закрытое"), 303)
-        page = regional.get("/", query_string={"territory": "село", "status": "закрытое", "type": "A"}).data
+                                   territory="село", status="закрытое"), 303)
+        page = regional.get("/", query_string={"territory": "село", "status": "закрытое"}).data
         self.assertIn(b'href="/offices/OFF-0001"', page)
-        self.assertNotIn(b'href="/offices/002"', page)
+        self.assertIn(b'href="/offices/002"', page)
+        self.assertNotIn(b'name="type"', page)
         redirected = regional.get("/dashboard", query_string={"territory": "село", "status": "закрытое"})
         self.assertEqual(redirected.status_code, 302)
         self.assertIn("territory=", redirected.location)
@@ -367,6 +442,7 @@ class AuthorizationTests(unittest.TestCase):
             conn.execute("INSERT INTO office_photos(office,content) VALUES ('OFF-0001',X'01')")
             conn.execute("INSERT INTO dashboard_monthly_import VALUES ('OFF-0001','2026-01-01','{}')")
             conn.execute("INSERT INTO office_reference_traits VALUES ('OFF-0001',NULL,NULL)")
+            conn.execute("INSERT INTO office_tariffs VALUES ('OFF-0001','2026-01-01','gas','9.25')")
             conn.execute("INSERT INTO tasks(office,description,created_by) VALUES ('OFF-0001','task',?)",
                          (self.ids["admin"],))
             conn.execute("""INSERT INTO meter_readings(office,meter_id,resource,kind,measured_at,value,revision)
@@ -376,7 +452,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.post("regional", office_url, confirm="yes"), 303)
         with closing(connect(self.path)) as conn:
             for table in ("office_cards", "office_photos", "dashboard_monthly_import", "office_reference_traits",
-                          "tasks", "meter_readings", "meter_reading_history"):
+                          "office_tariffs", "tasks", "meter_readings", "meter_reading_history"):
                 self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(self.clients["facilities"].get("/offices/002").status_code, 200)

@@ -41,7 +41,6 @@ def office_card(office_id: str):
         request.max_content_length = MAX_PHOTO_BYTES + 128 * 1024
         validate_csrf()
         address = request.form.get("address", "").strip()
-        office_type = request.form.get("office_type", "").strip()
         area = request.form.get("area_m2", type=float)
         floors = request.form.get("floors", type=int)
         hours = request.form.get("opening_hours", "").strip()
@@ -51,23 +50,24 @@ def office_card(office_id: str):
         status = request.form.get("status", current_traits["status"] if current_traits else None) or None
         if (territory is not None and territory not in TERRITORIES) or (status is not None and status not in OFFICE_STATUSES):
             abort(400, "Выберите территорию и статус из списка.")
-        if not (1 <= len(address) <= 300 and 1 <= len(office_type) <= 100
+        if not (1 <= len(address) <= 300
                 and area is not None and isfinite(area) and 0 < area <= 1_000_000
                 and floors is not None and 1 <= floors <= 300
                 and 1 <= len(hours) <= 2000 and len(responsible) <= 4000):
-            abort(400, "Проверьте адрес, тип, площадь, этажность и режим работы.")
+            abort(400, "Проверьте адрес, площадь, этажность и режим работы.")
         removal_ids = request.form.getlist("remove_photo", type=int)
         upload = request.files.get("photo")
         photo = normalize_photo(upload) if upload and upload.filename else None
         with conn:
+            # The legacy type column is required by older databases.
             conn.execute(
                 """INSERT INTO office_cards(office,address,office_type,area_m2,floors,opening_hours,
-                   responsible,territory,status) VALUES (?,?,?,?,?,?,?,?,?)
+                   responsible,territory,status) VALUES (?,?,'',?,?,?,?,?,?)
                    ON CONFLICT(office) DO UPDATE SET address=excluded.address,
-                   office_type=excluded.office_type, area_m2=excluded.area_m2,
+                   area_m2=excluded.area_m2,
                    floors=excluded.floors, opening_hours=excluded.opening_hours,
                    responsible=excluded.responsible, territory=excluded.territory, status=excluded.status""",
-                (office_id, address, office_type, area, floors, hours, responsible, territory, status),
+                (office_id, address, area, floors, hours, responsible, territory, status),
             )
             conn.executemany("DELETE FROM office_photos WHERE office=? AND id=?",
                              ((office_id, photo_id) for photo_id in removal_ids))

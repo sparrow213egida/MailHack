@@ -16,8 +16,9 @@ from analytics.analytics_data import (
     MAX_ANALYTICS_YEAR, MIN_ANALYTICS_YEAR, active_meter_rows, meter_date_supported,
     office_catalog, real_data_rows, scoped_office_ids,
 )
-from analytics.dashboard_series import calendar_lags, monthly_value_series
-from metering.meter_data import RESOURCES
+from analytics.dashboard_series import add_anomaly_flags, calendar_lags, monthly_value_series
+from analytics.dashboard_views import render_navigation, show_dashboard_table, show_office_values
+from metering.meter_data import OFFICE_TOTAL_METER, RESOURCES
 from catalog.office_filters import LABELS, OFFICE_FILTERS
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
 
@@ -27,7 +28,7 @@ st.set_page_config(
     layout="wide",
 )
 
-def current_scope():
+def current_identity():
     token = st.context.cookies.get(COOKIE)
     if not token:
         return None
@@ -35,12 +36,13 @@ def current_scope():
         uri = DEFAULT_DATABASE_PATH.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             connection.row_factory = sqlite3.Row
-            return dashboard_scope(session_identity(connection, token))
+            return session_identity(connection, token)
     except sqlite3.Error:
         return None
 
 
-scope = current_scope()
+identity = current_identity()
+scope = dashboard_scope(identity)
 if scope is None:
     st.warning("Для просмотра статистики требуется вход и назначенная роль.")
     st.stop()
@@ -48,12 +50,12 @@ if scope is None:
 
 @st.fragment(run_every="15s")
 def check_access():
-    if current_scope() != scope:
+    if dashboard_scope(current_identity()) != scope:
         st.rerun()
 
 
 check_access()
-st.sidebar.markdown("[Личный кабинет и задачи](/)")
+render_navigation(identity["csrf"], can_import=scope[0] in ("all", "region"))
 st.title("📊 Энергоэффективность отделений почтовой связи")
 st.caption("Мониторинг ресурсов, временная проверка прогнозов и выявление перерасхода")
 
@@ -78,7 +80,6 @@ OPTIONAL_DEFAULTS = {
     "Площадь участка": np.nan,
     "Городское или сельское": "Не указано",
     "Открытые и закрытые": "Не указано",
-    "Тип отделения": "Не указано",
     "Адрес": "Не указан",
     "Этажей": np.nan,
 }
@@ -147,7 +148,6 @@ def prepare_dataframe(raw_dataframe):
         "Регион",
         "Городское или сельское",
         "Открытые и закрытые",
-        "Тип отделения",
         "Адрес",
     ]
     numeric_columns = ["Площадь участка", "Кол-во посетителей", "Этажей"]
@@ -158,7 +158,7 @@ def prepare_dataframe(raw_dataframe):
         dataframe[column] = to_numeric(dataframe[column])
 
     for column in categorical_columns:
-        dataframe[column] = dataframe[column].fillna("Не указано").astype(str).str.strip()
+        dataframe[column] = dataframe[column].astype("string").fillna("Не указано").str.strip()
         dataframe.loc[dataframe[column].eq(""), column] = "Не указано"
 
     dataframe["Месяц"] = dataframe["Дата замера"].dt.to_period("M").dt.to_timestamp()
@@ -214,7 +214,7 @@ def load_data(source, data_scope, requested_office=None):
         return raw_dataframe, {}, readings, skipped_readings
     raw_dataframe["id"] = office_ids.loc[raw_dataframe.index]
     for column, field in (("Регион", "region"), ("Площадь участка", "area_m2"),
-                          ("Тип отделения", "office_type"), ("Адрес", "address"), ("Этажей", "floors")):
+                          ("Адрес", "address"), ("Этажей", "floors")):
         card_values = raw_dataframe["id"].map({office: card[field] for office, card in catalog.items()})
         if column in raw_dataframe:
             raw_dataframe[column] = card_values.combine_first(raw_dataframe[column])
@@ -349,46 +349,6 @@ def calculate_walk_forward_predictions(panel, resources, min_train_months):
 
 
 
-def add_anomaly_flags(dataframe, resources, threshold):
-    result = dataframe.copy()
-
-    for name, config in resources.items():
-        usage_column = config["usage"]
-        cost_column = f"Суммарная стоимость {name}"
-        prediction_column = f"{name} - прогноз"
-
-        actual = pd.to_numeric(result[usage_column], errors="coerce")
-        predicted = pd.to_numeric(result[prediction_column], errors="coerce")
-
-        ratio = actual / predicted.replace(0, np.nan)
-
-        valid = (
-            actual.notna()
-            & predicted.notna()
-            & actual.ge(0)
-            & predicted.ge(0)
-        )
-
-        anomaly = valid & predicted.gt(0) & actual.gt(predicted) & ratio.gt(threshold)
-
-        tariff = (
-            pd.to_numeric(result[cost_column], errors="coerce")
-            / actual.replace(0, np.nan)
-        )
-        tariff = tariff.replace([np.inf, -np.inf], np.nan).clip(lower=0)
-
-        excess_usage = (actual - predicted).clip(lower=0)
-        potential_saving = (excess_usage * tariff).where(anomaly, 0)
-        potential_saving = potential_saving.where(valid & tariff.notna())
-
-        result[f"{name} - коэффициент отклонения"] = ratio.where(valid)
-        result[f"{name} - аномалия"] = anomaly.fillna(False)
-        result[f"{name} - потенциальная экономия, ₽"] = potential_saving
-
-    return result
-
-
-
 def format_rubles(value):
     if pd.isna(value):
         return "—"
@@ -402,8 +362,6 @@ def format_number(value):
 
 
 source_choices = {"synthetic": "Синтетические данные", "real": "Данные приложения"}
-if scope[0] in ("all", "region"):
-    st.sidebar.markdown("[Загрузить месячный CSV](/#monthly-import)")
 source = st.sidebar.radio(
     "Источник данных", list(source_choices),
     index=1 if st.query_params.get("source") == "real" else 0,
@@ -432,12 +390,13 @@ if readings:
     cumulative = [row for row in readings if row["kind"] == "reading"][:100]
     if cumulative:
         with st.expander("Накопительные показания (до 100 последних)", expanded=dataframe.empty):
-            st.dataframe([
-                {"Отделение": row["office"], "Счётчик": row["meter_id"],
+            show_dashboard_table([
+                {"Отделение": row["office"],
+                 "Учёт": "Сумма по отделению" if row["meter_id"] == OFFICE_TOTAL_METER else row["meter_id"],
                  "Ресурс": RESOURCES[row["resource"]][0], "Дата замера (UTC)": row["measured_at"],
                  "Показание": f"{row['value']} {RESOURCES[row['resource']][1]}"}
                 for row in cumulative
-            ], hide_index=True)
+            ])
 
 if dataframe.empty:
     if skipped_dates:
@@ -448,12 +407,13 @@ if dataframe.empty:
         st.warning("Нет данных для анализа.")
     else:
         st.warning("Отделение недоступно или по нему нет данных.")
-        st.markdown("[Открыть доступную статистику](/analytics/)")
+        st.html('<a class="mailhack-dashboard-link" href="/analytics/" target="_self">Вся доступная статистика</a>')
     st.stop()
 
-if requested_office is not None:
+single_office = requested_office or (scope[1] if scope[0] == "office" else None)
+if single_office is not None:
     office = dataframe.iloc[0]
-    st.caption(f"Отделение № {requested_office} · {office['Регион']} · {office['Адрес']} · {office['Тип отделения']}")
+    st.caption(f"Отделение № {single_office} · {office['Регион']} · {office['Адрес']}")
     territory = office["Городское или сельское"]
     status = office["Открытые и закрытые"]
     st.caption(f"Территория: {LABELS.get(territory, territory)} · Статус: {LABELS.get(status, status)}")
@@ -461,7 +421,8 @@ if requested_office is not None:
         st.caption(f"Площадь {office['Площадь участка']:g} м²")
     if pd.notna(office["Этажей"]):
         st.caption(f"Этажей: {int(office['Этажей'])}")
-    st.markdown("[Открыть доступную статистику](/analytics/)")
+    if scope[0] != "office":
+        st.html('<a class="mailhack-dashboard-link" href="/analytics/" target="_self">Вся доступная статистика</a>')
 
 with st.sidebar:
     st.header("Параметры анализа")
@@ -471,26 +432,24 @@ with st.sidebar:
         max_value=5.0,
         value=2.0,
         step=0.1,
-        help="Значение считается аномальным, если факт отличается от прогноза более чем в X раз.",
+        help="Есть модель, которая предсказывает значение A без аномалии. Если измеренное значение превышает XA, то считаем это аномалией.",
     )
+    st.caption("Чем выше X, тем меньше ложных срабатываний, но тем выше шанс пропустить реальные аномалии.")
     st.caption(f"Минимальная история для обучения: {MIN_TRAIN_MONTHS} месяцев")
     st.divider()
-    st.header("Фильтры сети и объектов")
-
     scope_mask = pd.Series(True, index=dataframe.index)
-    for key, label, _, column in OFFICE_FILTERS:
-        options = sorted(dataframe[column].dropna().unique().tolist())
-        requested = st.query_params.get(key)
-        defaults = options if requested is None else [requested] if requested in options else []
-        selected_options = st.multiselect(
-            label, options, default=defaults, format_func=lambda option: LABELS.get(option, option),
-        )
-        scope_mask &= dataframe[column].isin(selected_options)
-
-    available_base = dataframe.loc[scope_mask]
-    available_ids = sorted(available_base["id"].dropna().unique().tolist())
     selected_ids = []
-    if requested_office is None:
+    if single_office is None:
+        st.header("Фильтры сети и объектов")
+        for key, label, _, column in OFFICE_FILTERS:
+            options = sorted(dataframe[column].dropna().unique().tolist())
+            requested = st.query_params.get(key)
+            defaults = options if requested is None else [requested] if requested in options else []
+            selected_options = st.multiselect(
+                label, options, default=defaults, format_func=lambda option: LABELS.get(option, option),
+            )
+            scope_mask &= dataframe[column].isin(selected_options)
+        available_ids = sorted(dataframe.loc[scope_mask, "id"].dropna().unique().tolist())
         selected_ids = st.multiselect(
             "Конкретные отделения",
             options=available_ids,
@@ -533,7 +492,8 @@ if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
         filtered["Месяц"].dt.to_period("M").between(start_month, end_month)
     ].copy()
 elif date_range:
-    selected_month = pd.Timestamp(date_range).to_period("M")
+    selected_date = date_range[0] if isinstance(date_range, (tuple, list)) else date_range
+    selected_month = pd.Timestamp(selected_date).to_period("M")
     filtered = filtered[filtered["Месяц"].dt.to_period("M").eq(selected_month)].copy()
 
 if filtered.empty:
@@ -541,11 +501,9 @@ if filtered.empty:
     st.stop()
 
 source_label = source_choices[source]
-scope_label = f"{filtered['id'].nunique():,} отделений"
-st.caption(
-    f"Источник: {source_label} · Объектов в выборке: {scope_label} · "
-    f"Месяцев: {filtered['Месяц'].nunique()} · Порог аномалии: X = {threshold:.1f}"
-)
+scope_label = f" · Отделений в выборке: {filtered['id'].nunique():,}" if single_office is None else ""
+st.caption(f"Источник: {source_label}{scope_label} · Месяцев: {filtered['Месяц'].nunique()} · "
+           f"Порог аномалии: X = {threshold:.1f}")
 
 usage_columns = [config["usage"] for config in resources.values()]
 observed_months = filtered.loc[filtered[usage_columns].notna().any(axis=1), "Месяц"]
@@ -553,6 +511,10 @@ if observed_months.empty:
     st.warning("За выбранный период нет показаний.")
     st.stop()
 last_month = observed_months.max()
+if single_office is not None:
+    show_office_values(filtered, resources, last_month)
+    st.stop()
+
 latest = filtered[filtered["Месяц"].eq(last_month)].copy()
 any_resource_reading = pd.Series(False, index=latest.index)
 for config in resources.values():
@@ -671,7 +633,7 @@ if not problem_data.empty:
         ratio_column: "Отклонение, раз",
         savings_column: "Потенциальная экономия, ₽",
     }).sort_values("Отклонение, раз", ascending=False)
-    st.dataframe(display_data, use_container_width=True, hide_index=True)
+    show_dashboard_table(display_data, use_container_width=True)
 elif resource_data[prediction_column].notna().any():
     st.success("Среди отделений с прогнозом по этому ресурсу аномалии не обнаружены.")
 else:
@@ -843,4 +805,4 @@ savings_ranking = savings_ranking.rename(columns={
     "Итого потенциальная экономия, ₽": "Потенциальная экономия, ₽",
 })
 savings_ranking=savings_ranking[savings_ranking["Потенциальная экономия, ₽"]>0]
-st.dataframe(savings_ranking, use_container_width=True, hide_index=True)
+show_dashboard_table(savings_ranking, use_container_width=True)

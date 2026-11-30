@@ -39,6 +39,9 @@ def selected_period(default_view):
         abort(400, "Выберите месяц или неделю.")
     if raw_date is None:
         return Period(view, now().date())
+    if re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", raw_date):
+        day, month, year = raw_date.split(".")
+        raw_date = f"{year}-{month}-{day}"
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
         abort(400, "Укажите корректную дату календаря.")
     try:
@@ -80,6 +83,10 @@ def create_task(conn, office_id):
             abort(400, "Выберите единицу повторения и интервал от 1 до 9999.")
         if not first_at:
             abort(400, "Укажите дату и время первого исполнения.")
+    if re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4} [0-9]{2}:[0-9]{2}", first_at):
+        date_text, time_text = first_at.split()
+        day, month, year = date_text.split(".")
+        first_at = f"{year}-{month}-{day}T{time_text}"
     due = parse_time(first_at) if first_at else now()
     with conn:
         result = conn.execute(
