@@ -28,6 +28,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 
+# Relay access logs through a FIFO so Nginx can run as postal even when
+# the container runtime owns the inherited stdout descriptor.
+access_log=/tmp/mailhack-nginx-access.log
+if [[ ! -p $access_log ]]; then
+    mkfifo -m 600 "$access_log"
+fi
+cat "$access_log" &
+pids+=("$!")
+
 waitress-serve --listen=127.0.0.1:8001 --call app:create_app &
 pids+=("$!")
 streamlit run dashboard.py --server.address=127.0.0.1 --server.port=8501 \
