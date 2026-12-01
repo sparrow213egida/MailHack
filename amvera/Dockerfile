@@ -28,7 +28,8 @@ RUN sed -i -e '/^resolver /d' -e '/^resolver_timeout /d' \
       -e 's/server dashboard:8501 resolve;/server 127.0.0.1:8501;/' /etc/nginx/mailhack.conf \
     && sed -i 's/\r$//' /opt/mailhack/start.sh \
     && chmod 755 /opt/mailhack/start.sh \
-    && gosu postal nginx -t -c /etc/nginx/mailhack-main.conf
+    && gosu postal nginx -t -c /etc/nginx/mailhack-main.conf \
+    && rm -f /tmp/mailhack-nginx-access.log
 
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=4s --start-period=30s \
