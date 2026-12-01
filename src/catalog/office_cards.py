@@ -4,7 +4,7 @@ from math import isfinite
 from flask import Response, abort, g, redirect, render_template, request, url_for
 from PIL import Image, ImageOps
 
-from accounts.auth import get_db, validate_csrf
+from accounts.auth import begin_upload_write, get_db, validate_csrf
 from models import AccessLevel
 from catalog.office_filters import LABELS, OFFICE_CATALOG_SQL, OFFICE_STATUSES, TERRITORIES
 from accounts.permissions import require_office
@@ -45,11 +45,6 @@ def office_card(office_id: str):
         floors = request.form.get("floors", type=int)
         hours = request.form.get("opening_hours", "").strip()
         responsible = request.form.get("responsible", "").strip()
-        current_traits = conn.execute("SELECT territory, status FROM office_cards WHERE office=?", (office_id,)).fetchone()
-        territory = request.form.get("territory", current_traits["territory"] if current_traits else None) or None
-        status = request.form.get("status", current_traits["status"] if current_traits else None) or None
-        if (territory is not None and territory not in TERRITORIES) or (status is not None and status not in OFFICE_STATUSES):
-            abort(400, "Выберите территорию и статус из списка.")
         if not (1 <= len(address) <= 300
                 and area is not None and isfinite(area) and 0 < area <= 1_000_000
                 and floors is not None and 1 <= floors <= 300
@@ -58,6 +53,16 @@ def office_card(office_id: str):
         removal_ids = request.form.getlist("remove_photo", type=int)
         upload = request.files.get("photo")
         photo = normalize_photo(upload) if upload and upload.filename else None
+
+        conn = begin_upload_write()
+        require_office(office_id)
+        if g.identity["role"] not in (AccessLevel.MANAGER, AccessLevel.ADMINISTRATOR):
+            abort(403)
+        current_traits = conn.execute("SELECT territory, status FROM office_cards WHERE office=?", (office_id,)).fetchone()
+        territory = request.form.get("territory", current_traits["territory"] if current_traits else None) or None
+        status = request.form.get("status", current_traits["status"] if current_traits else None) or None
+        if (territory is not None and territory not in TERRITORIES) or (status is not None and status not in OFFICE_STATUSES):
+            abort(400, "Выберите территорию и статус из списка.")
         with conn:
             # The legacy type column is required by older databases.
             conn.execute(

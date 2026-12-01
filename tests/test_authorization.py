@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from accounts.access import COOKIE, dashboard_scope, session_identity
-from analytics.analytics_data import active_meter_rows, real_data_rows
+from analytics.analytics_data import active_meter_rows, parse_monthly_csv, real_data_rows
 from app import create_app
 from database import connect
 
@@ -53,6 +53,37 @@ class AuthorizationTests(unittest.TestCase):
 
     def grant(self, actor, target, role, **scope):
         return self.post(actor, "/access", username=target, role=role, **scope)
+
+    def test_monthly_import_parses_before_acquiring_write_lock(self):
+        def parse_without_write_lock(content):
+            with closing(connect(self.path)) as writer:
+                writer.execute("PRAGMA busy_timeout = 0")
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+            return parse_monthly_csv(content)
+
+        sample = (
+            "id;Дата замера;Регион;Кол-во газа\nOFF-0001;2026-02-28;north;10\n"
+        ).encode()
+        with patch("analytics.analytics_import.parse_monthly_csv", side_effect=parse_without_write_lock):
+            response = self.post("admin", "/dashboard/import", file=(BytesIO(sample), "monthly.csv"))
+        self.assertEqual(response, 200)
+
+    def test_busy_database_returns_retry_message(self):
+        def connect_with_short_timeout(path):
+            conn = connect(path)
+            conn.execute("PRAGMA busy_timeout = 1")
+            return conn
+
+        guest = self.app.test_client()
+        with closing(connect(self.path)) as writer, patch("accounts.auth.connect", connect_with_short_timeout):
+            writer.execute("BEGIN IMMEDIATE")
+            response = guest.get("/login")
+            writer.rollback()
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers["Retry-After"], "3")
+        self.assertIn("База данных занята", response.get_data(as_text=True))
+        self.assertEqual(guest.get("/login").status_code, 200)
 
     def test_reopening_a_task_requires_permission_and_the_current_completion(self):
         office = "/offices/OFF-0001"

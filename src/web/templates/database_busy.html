@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Сервис временно занят · MailHack{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Сервис временно занят</h1>
+  <p role="alert">База данных занята. Подождите несколько секунд и повторите действие.</p>
+  <a class="button" href="{{ back_url }}">Вернуться</a>
+</section>
+{% endblock %}

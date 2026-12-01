@@ -9,7 +9,7 @@ from flask import (
 )
 
 from accounts.access import dashboard_scope
-from accounts.auth import get_db, validate_csrf
+from accounts.auth import begin_upload_write, get_db, validate_csrf
 from metering.meter_data import (
     FIELDS, KINDS, OFFICE_TOTAL_METER, READING_FIELDS, RESOURCES,
     find_reading, parse_reading, reading_by_id, save_reading,
@@ -213,7 +213,8 @@ def import_meter_readings(office_id):
     except ValueError as error:
         abort(400, str(error))
 
-    conn = get_db()
+    conn = begin_upload_write()
+    can_write(office_id)
     with conn:
         for reading in entries.values():
             old = find_reading(conn, office_id, reading)
