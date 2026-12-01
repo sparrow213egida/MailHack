@@ -1,7 +1,10 @@
 from html import escape
 
 import pandas as pd
+import plotly.express as px
 import streamlit as st
+
+from analytics.dashboard_series import monthly_value_series
 
 
 NAVIGATION_CSS = """
@@ -72,12 +75,28 @@ def format_numeric_axis(figure, *, axis="y"):
     )
 
 
+def show_monthly_trend(monthly, column, empty_message, *, y_label=None, title=None):
+    points = monthly_value_series(monthly, column)
+    if points.empty:
+        st.info(empty_message)
+        return
+    figure = px.line(points, x="Месяц", y=column, markers=True, title=title)
+    figure.update_layout(
+        xaxis=dict(type="date", tickmode="auto", nticks=10, tickformat="%m.%Y", hoverformat="%m.%Y"),
+        yaxis_title=y_label or column,
+    )
+    format_numeric_axis(figure)
+    st.plotly_chart(figure, use_container_width=True)
+
+
 def show_dashboard_table(data, **options):
     st.dataframe(data, hide_index=True, column_config={"_index": "ID"}, **options)
 
 
 def show_office_values(filtered, resources, last_month):
     latest = filtered.loc[filtered["Месяц"].eq(last_month)].iloc[0]
+    area = latest["Площадь участка"]
+    visitors = latest["Кол-во посетителей"]
     snapshot = []
     for name, config in resources.items():
         usage = latest[config["usage"]]
@@ -89,7 +108,9 @@ def show_office_values(filtered, resources, last_month):
         else:
             status = "Аномалия" if latest[f"{name} - аномалия"] else "Без аномалии"
         snapshot.append({
-            "Ресурс": name, "Расход": usage, "Прогноз": predicted, "Оценка": status,
+            "Ресурс": f"{name}, {config['unit']}", "Расход": usage, "Прогноз": predicted, "Оценка": status,
+            "Расход на м²": usage / area if pd.notna(area) and area > 0 else None,
+            "Расход на посетителя": usage / visitors if pd.notna(visitors) and visitors > 0 else None,
             "Стоимость, ₽": latest[f"Суммарная стоимость {name}"],
             "Потенциальная экономия, ₽": latest[f"{name} - потенциальная экономия, ₽"],
         })
@@ -100,13 +121,23 @@ def show_office_values(filtered, resources, last_month):
     if not show_zero:
         snapshot_data = snapshot_data.loc[~snapshot_data["Расход"].eq(0)]
     show_dashboard_table(snapshot_data)
-    st.subheader("Расход и стоимость по месяцам")
+    st.subheader("Динамика показателей по месяцам")
     resource = st.selectbox("Ресурс", list(resources))
     usage_column = resources[resource]["usage"]
     cost_column = f"Суммарная стоимость {resource}"
     visitors_column = "Кол-во посетителей"
+    unit = resources[resource]["unit"]
+    labels = {
+        usage_column: f"Расход, {unit}",
+        cost_column: "Стоимость, ₽",
+        "Расход на м²": f"Расход, {unit}/м²",
+        "Расход на посетителя": f"Расход, {unit}/посетителя",
+        "₽ на посетителя": "Стоимость, ₽/посетителя",
+        visitors_column: "Посетители, чел.",
+    }
+    metric = st.selectbox("Показатель графика", list(labels), format_func=labels.__getitem__)
     rows = filtered.loc[filtered[usage_column].notna(),
-                        ["Месяц", usage_column, cost_column, visitors_column]].copy()
+                        ["Месяц", usage_column, cost_column, visitors_column, "Площадь участка"]].copy()
     if rows.empty:
         st.info("За выбранный период по этому ресурсу нет замеров.")
         return
@@ -115,12 +146,11 @@ def show_office_values(filtered, resources, last_month):
         if rows.empty:
             st.info("Все замеры по этому ресурсу за выбранный период равны нулю.")
             return
-    rows = rows.sort_values("Месяц", ascending=False)
-    rows["Месяц"] = rows["Месяц"].dt.strftime("%m.%Y")
-    visitors = rows[visitors_column]
-    cost_per_visitor = rows[cost_column] / visitors.where(visitors.gt(0))
-    rows["₽ на посетителя"] = cost_per_visitor.map(lambda value: "—" if pd.isna(value) else f"{value:.2f}")
-    show_dashboard_table(rows.rename(columns={
-        usage_column: "Расход", cost_column: "Стоимость, ₽", visitors_column: "Посетители",
-    }))
-    st.caption("Показатель на посетителя не рассчитывается, если число посетителей за месяц равно нулю или неизвестно.")
+    visitors = rows[visitors_column].where(rows[visitors_column].gt(0))
+    area = rows["Площадь участка"]
+    rows["Расход на м²"] = rows[usage_column] / area.where(area.gt(0))
+    rows["Расход на посетителя"] = rows[usage_column] / visitors
+    rows["₽ на посетителя"] = rows[cost_column] / visitors
+    label = labels[metric]
+    show_monthly_trend(rows.rename(columns={metric: label}), label,
+                       "За выбранный период нет данных для этого показателя.")
