@@ -29,6 +29,15 @@ def forecast_figure(fact, totals, usage_column):
         hovertemplate="%{x|%m.%Y}<br>Прогноз: %{y:,.1f}<br>От %{customdata[0]:,.1f} до %{customdata[1]:,.1f}"
                       "<extra></extra>",
     )
+    forecast_start = totals["Месяц"].min()
+    if pd.notna(forecast_start):
+        previous_month = forecast_start - pd.offsets.MonthBegin(1)
+        boundary = previous_month + (forecast_start - previous_month) / 2
+        figure.add_vline(x=boundary, line_width=1, line_dash="dot", line_color=FACT_COLOR)
+        figure.add_annotation(
+            x=boundary, y=1, xref="x", yref="paper", text="Начало прогноза",
+            showarrow=False, xanchor="left", yanchor="top", xshift=7,
+        )
     figure.update_layout(
         xaxis=dict(type="date", nticks=12, tickformat="%m.%Y"),
         yaxis=dict(title=usage_column, rangemode="tozero"),
