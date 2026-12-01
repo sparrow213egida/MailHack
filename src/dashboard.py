@@ -17,9 +17,9 @@ from analytics.analytics_data import (
     MAX_ANALYTICS_YEAR, MIN_ANALYTICS_YEAR, active_meter_rows, meter_date_supported,
     office_catalog, real_data_rows, scoped_office_ids,
 )
-from analytics.dashboard_series import add_anomaly_flags, calendar_lags, monthly_value_series
+from analytics.dashboard_series import add_anomaly_flags, calendar_lags
 from analytics.dashboard_views import (
-    format_numeric_axis, render_navigation, show_dashboard_table, show_office_values,
+    format_numeric_axis, render_navigation, show_dashboard_table, show_monthly_trend, show_office_values,
 )
 from analytics.forecast_section import show_forecast
 from metering.meter_data import OFFICE_TOTAL_METER, RESOURCES
@@ -67,6 +67,7 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 MIN_TRAIN_MONTHS = 6
 MODEL_TTL_SECONDS = 24 * 60 * 60
 EPSILON = 1e-6
+MAX_RANK_OFFICES = 50
 
 RESOURCE_LABELS = {
     "электроэнергии": "Электроэнергия",
@@ -76,6 +77,8 @@ RESOURCE_LABELS = {
     "газа": "Газ",
 }
 
+RESOURCE_UNITS = {name: unit for name, unit in RESOURCES.values()}
+
 BASE_COLUMNS = ["id", "Дата замера"]
 OPTIONAL_DEFAULTS = {
     "Регион": "Не указан",
@@ -84,6 +87,7 @@ OPTIONAL_DEFAULTS = {
     "Городское или сельское": "Не указано",
     "Открытые и закрытые": "Не указано",
     "Адрес": "Не указан",
+    "Тип отделения": "Не указано",
     "Этажей": np.nan,
 }
 
@@ -104,6 +108,7 @@ def discover_resources(dataframe):
         found[label] = {
             "usage": usage_column,
             "tariff": tariff_column,
+            "unit": RESOURCE_UNITS.get(label, "ед."),
         }
     return found
 
@@ -152,6 +157,7 @@ def prepare_dataframe(raw_dataframe):
         "Городское или сельское",
         "Открытые и закрытые",
         "Адрес",
+        "Тип отделения",
     ]
     numeric_columns = ["Площадь участка", "Кол-во посетителей", "Этажей"]
     for config in resources.values():
@@ -218,6 +224,9 @@ def load_data(source, data_scope, requested_office=None):
     if raw_dataframe.empty:
         return raw_dataframe, {}, readings, skipped_readings
     raw_dataframe["id"] = office_ids.loc[raw_dataframe.index]
+    raw_dataframe["Тип отделения"] = raw_dataframe["id"].map(
+        {office: card["office_type"] for office, card in catalog.items()}
+    )
     if source == "real":
         for column, field in (("Регион", "region"), ("Площадь участка", "area_m2"),
                               ("Адрес", "address"), ("Этажей", "floors")):
@@ -463,9 +472,9 @@ def build_office_recommendations(office, resources, office_history=None):
 
     winter = int(office["Месяц"].month) in (11, 12, 1, 2, 3)
 
-    def add(condition, text):
+    def add(condition, affected, text):
         if condition:
-            recommendations.append(text)
+            recommendations.append((text, anomalous.intersection(affected)))
 
     # ===== Историческая оценка посещаемости =====
 
@@ -532,6 +541,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {hot, cold}.issubset(anomalous),
+        {hot, cold},
         "ГВС + ХВС: Совместный рост обеих систем чаще всего указывает на протечку "
         "или неисправность смесителей и сантехники. Проверьте санузлы, технические "
         "помещения и подвалы на подтёки. Если утечек нет — проверьте корректность "
@@ -540,6 +550,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {electricity, heat}.issubset(anomalous) and winter,
+        {electricity, heat},
         "Электро + тепло (зима): Сочетание роста электричества и тепла зимой "
         "часто указывает на то, что помещение отапливается электрообогревателями "
         "из-за недотопа. Проверьте, не используются ли масляные радиаторы и "
@@ -548,6 +559,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {electricity, heat}.issubset(anomalous) and not winter,
+        {electricity, heat},
         "Электро + тепло (не зима): Летом одновременный рост может быть связан "
         "с кондиционированием: проверьте настройки температурных режимов и чистоту "
         "фильтров. Также исключите работу холодильного оборудования в усиленном "
@@ -556,6 +568,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         electricity in anomalous and (cold in anomalous or hot in anomalous) and not winter,
+        {electricity, cold, hot},
         "Электро + ХВС/ГВС (не зима): Рост электричества вместе с водой часто "
         "даёт бойлер или насосное оборудование — проверьте бойлер, циркуляционные "
         "насосы и их автоматику. Исключите протечку, из-за которой насос работает непрерывно."
@@ -563,6 +576,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {electricity, gas}.issubset(anomalous) and winter,
+        {electricity, gas},
         "Электро + газ (зима): Вероятно, помещение догревают электричеством "
         "при слабом газовом отоплении — проверьте настройки котла и наличие "
         "обогревателей. Оцените, не растёт ли нагрузка в часы открытия/закрытия."
@@ -570,6 +584,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {electricity, gas}.issubset(anomalous) and not winter,
+        {electricity, gas},
         "Электро + газ (не зима): Чаще связано с плитой или газовым "
         "водонагревателем плюс кондиционированием — проверьте, не используются "
         "ли приборы одновременно на пределе. Сверьте с графиком работы отделения."
@@ -577,12 +592,14 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {heat, hot}.issubset(anomalous) and winter,
+        {heat, hot},
         "Тепло + ГВС (зима): Указывает на возможную общую проблему с горячей "
         "водой и отоплением — проверьте теплообменник, бойлер и балансировку системы."
     )
 
     add(
         {heat, cold}.issubset(anomalous) and winter,
+        {heat, cold},
         "Тепло + ХВС (зима): Возможна подпитка системы отопления холодной водой "
         "из-за утечки теплоносителя — проверьте герметичность контура и работу "
         "подпиточного узла."
@@ -590,12 +607,14 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {heat, gas}.issubset(anomalous) and winter,
+        {heat, gas},
         "Тепло + газ (зима): Проверьте настройку котла и состояние теплообменника. "
         "Оцените теплопотери через окна, двери и кровлю."
     )
 
     add(
         {heat, gas}.issubset(anomalous) and not winter,
+        {heat, gas},
         "Тепло + газ (не зима): Нетипично — проверьте, не включено ли отопление "
         "в фоновом режиме и не используется ли газ не по назначению. Уточните, "
         "не было ли промывки/опрессовки системы."
@@ -603,6 +622,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {hot, gas}.issubset(anomalous) and winter,
+        {hot, gas},
         "ГВС + газ (зима): Рост газа вместе с ГВС может указывать на "
         "неэффективную работу газового водонагревателя — проверьте горелку, "
         "накипь и настройки. Исключите одновременную работу котла на отопление "
@@ -611,6 +631,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {cold, gas}.issubset(anomalous) and not winter,
+        {cold, gas},
         "ХВС + газ (не зима): Проверьте, не связан ли рост с газовой плитой "
         "и одновременным разбором воды; осмотрите соединения. Если связь "
         "неочевидна — проверьте учёт по обоим ресурсам."
@@ -618,6 +639,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {hot, cold, electricity}.issubset(anomalous) and not winter,
+        {hot, cold, electricity},
         "ХВС + ГВС + электро (не зима): Типично для непрерывной работы насосов "
         "и бойлера из-за протечки — проверьте сантехнику и автоматику насосов. "
         "Устраните утечку, затем перепроверьте показания."
@@ -625,6 +647,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         {hot, cold, heat}.issubset(anomalous) and winter,
+        {hot, cold, heat},
         "ГВС + ХВС + тепло (зима): Такая комбинация характерна для аварийной "
         "ситуации в системе водоснабжения и отопления. Проверьте герметичность "
         "соединений и работу циркуляционных насосов. При сохранении аномалии "
@@ -635,6 +658,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         electricity in anomalous,
+        {electricity},
         "Только электроэнергия: Проверьте работу освещения, кондиционирования, "
         "холодильного и компьютерного оборудования. Обратите внимание на возможные "
         "скрытые потребители — обогреватели, кулеры, зарядные станции. Если "
@@ -643,6 +667,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         heat in anomalous and winter,
+        {heat},
         "Только тепло (зима): Проверьте отопительное оборудование: возможна утечка "
         "теплоносителя или неэффективная работа системы. Оцените, не отапливаются "
         "ли незадействованные зоны при низкой посещаемости."
@@ -650,6 +675,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         heat in anomalous and not winter,
+        {heat},
         "Только тепло (не зима): Вне отопительного сезона рост тепла нетипичен — "
         "проверьте, не работает ли система отопления в фоновом режиме или не "
         "подключены ли дополнительные обогреватели. Уточните, не было ли аварийных "
@@ -658,6 +684,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         gas in anomalous and winter,
+        {gas},
         "Только газ (зима): Проверьте котёл и горелку на предмет загрязнения "
         "и настройки, а также исключите утечку газа. Оцените, не растёт ли расход "
         "из-за низкой температуры на улице относительно прошлого замера."
@@ -665,6 +692,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         gas in anomalous and not winter,
+        {gas},
         "Только газ (не зима): Вне отопительного сезона рост газа чаще связан "
         "с работой газовой плиты или водонагревателя — проверьте, не используется "
         "ли газовое оборудование не по назначению. Осмотрите соединения на герметичность "
@@ -673,6 +701,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         cold in anomalous,
+        {cold},
         "Только ХВС: Проверьте холодную воду на протечку — в первую очередь "
         "сантехнику в санузлах и подвальных помещениях. Сверьте показания счётчика "
         "с расходом по нормативам на количество посетителей."
@@ -680,6 +709,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         hot in anomalous,
+        {hot},
         "Только ГВС: Проверьте бойлер и теплообменник — возможны накипь, "
         "неисправность термостата или протечка. Уточните, не было ли роста "
         "разбора горячей воды в санузлах."
@@ -689,6 +719,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         len(anomalous) >= 3,
+        anomalous,
         "Одновременная аномалия по 3+ ресурсам: Расценивайте как возможную "
         "аварию или сбой узла учёта — проверьте ввод и вызовите специалиста. "
         "Не ограничивайтесь мерами по экономии."
@@ -696,6 +727,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         len(anomalous) >= 2,
+        anomalous,
         "Аномалия по нескольким ресурсам сразу: Расценивайте как возможную "
         "аварию или сбой узла учёта — проверьте ввод и вызовите специалиста. "
         "Не ограничивайтесь мерами по экономии."
@@ -718,6 +750,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         visitor_trend == "high" and len(anomalous) > 0,
+        anomalous,
         "Рост любого ресурса при высокой посещаемости: Сверьте перерасход "
         "с фактическим числом посетителей за месяц — возможно, рост объясняется "
         "нагрузкой, а не аварией. Если перерасход выше пропорционального роста "
@@ -726,6 +759,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         visitor_trend == "low" and len(anomalous) > 0,
+        anomalous,
         "Рост любого ресурса при низкой посещаемости: Нетипично — проверьте "
         "фоновое оборудование (освещение, отопление, холодильники) и возможные "
         "протечки. Уточните, не изменился ли режим работы отделения."
@@ -733,6 +767,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         (cold in anomalous or hot in anomalous) and visitor_trend == "high",
+        {cold, hot},
         "Рост воды (ХВС/ГВС) при высокой посещаемости: Проверьте санузлы "
         "на повышенный разбор и протечки при пиковой нагрузке. Оцените "
         "достаточность санитарного оборудования для такого трафика."
@@ -740,6 +775,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         electricity in anomalous and visitor_trend == "high",
+        {electricity},
         "Рост электро при высокой посещаемости: Проверьте нагрузку от освещения, "
         "кондиционирования и офисной техники в часы пик. Оцените, хватает ли "
         "мощности вводного щита под фактический трафик."
@@ -750,6 +786,7 @@ def build_office_recommendations(office, resources, office_history=None):
         and visitor_trend == "low"
         and pd.notna(area)
         and area > 0,
+        {heat, gas},
         "Рост тепла/газа при низкой посещаемости и большой площади: Вероятны "
         "теплопотери или неотрегулированное отопление на пустующем помещении — "
         "проверьте, не отапливаются ли незадействованные зоны. Оцените "
@@ -758,6 +795,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         electricity in anomalous and pd.notna(area) and area > 0,
+        {electricity},
         "Рост электро при большой площади: Проверьте равномерность освещения "
         "и отсутствие лишних светильников — возможен перерасход из-за "
         "неотрегулированных зон. Оцените целесообразность зонирования света и климатики."
@@ -767,6 +805,7 @@ def build_office_recommendations(office, resources, office_history=None):
         (cold in anomalous or hot in anomalous)
         and pd.notna(area)
         and area > 0,
+        {cold, hot},
         "Рост воды при большой площади: Проверьте протяжённые участки водопровода "
         "и подвальные помещения на скрытые протечки. Оцените, не теряется ли "
         "вода на длинных подводках."
@@ -777,6 +816,7 @@ def build_office_recommendations(office, resources, office_history=None):
         and pd.notna(area)
         and area > 0
         and visitor_trend == "low",
+        {heat, gas},
         "Рост тепла/газа при большой площади и низкой посещаемости: Часто "
         "указывает на отопление неиспользуемых помещений — проверьте, не "
         "отапливаются ли залы и кабинеты без необходимости. Рассмотрите "
@@ -785,6 +825,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         "сель" in territory and (heat in anomalous or gas in anomalous),
+        {heat, gas},
         "Сельское отделение, рост тепла/газа: Вероятны теплопотери и автономное "
         "отопление — проверьте состояние окон, дверей и изоляции. Оцените, "
         "не работает ли котёл на износ из-за низких температур."
@@ -792,6 +833,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         "сель" in territory and (cold in anomalous or hot in anomalous),
+        {cold, hot},
         "Сельское отделение, рост воды: Проверьте скважину/ввод и сантехнику "
         "на протечки — в сельских участках потери на подводке встречаются чаще. "
         "Сверьте расход с нормативами на посещаемость."
@@ -799,6 +841,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         "город" in territory and electricity in anomalous,
+        {electricity},
         "Городское отделение, рост только электро: Чаще связано с офисной "
         "техникой и кондиционированием — проверьте режим работы компьютеров, "
         "освещения и климатики."
@@ -806,6 +849,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         "город" in territory and (cold in anomalous or hot in anomalous),
+        {cold, hot},
         "Городское отделение, рост воды: Проверьте санузлы и подвальные "
         "коммуникации на протечки при высоком трафике. Оцените состояние "
         "смесителей и бачков."
@@ -815,6 +859,7 @@ def build_office_recommendations(office, resources, office_history=None):
 
     add(
         "откры" in access_status and len(anomalous) > 0,
+        anomalous,
         "Открытое отделение (общий доступ), рост любого ресурса: При общем "
         "доступе выше риск несанкционированного разбора воды и скрытых подключений — "
         "проверьте санузлы и коммуникации в зонах общего доступа. Сверьте "
@@ -825,6 +870,7 @@ def build_office_recommendations(office, resources, office_history=None):
         "откры" in access_status
         and (cold in anomalous or hot in anomalous)
         and visitor_trend == "high",
+        {cold, hot},
         "Открытое отделение, рост воды при высокой посещаемости: Проверьте санузлы "
         "на повышенный разбор и протечки при пиковой нагрузке. Оцените "
         "достаточность санитарного оборудования."
@@ -834,23 +880,14 @@ def build_office_recommendations(office, resources, office_history=None):
         "откры" in access_status
         and {electricity, heat}.issubset(anomalous)
         and winter,
+        {electricity, heat},
         "Открытое отделение, рост электро и тепла (зима): При общем доступе "
         "двери часто открыты, тепло теряется, а помещение догревают приборами — "
         "проверьте тамбур и доводчики. Оцените, не компенсируется ли недотоп "
         "электрообогревателями."
     )
 
-    # ===== Если рекомендации не сформированы =====
-
-    if not recommendations:
-        recommendations.append(
-            "Аномалий по ресурсам не обнаружено. Продолжайте контроль показаний, "
-            "сверяйте расход с предыдущими периодами и проверяйте состояние оборудования "
-            "по графику технического обслуживания."
-        )
-
-    # Без повторов
-    return list(dict.fromkeys(recommendations))
+    return recommendations
 
 
 
@@ -939,7 +976,8 @@ with st.sidebar:
             requested = st.query_params.get(key)
             defaults = options if requested is None else [requested] if requested in options else []
             selected_options = st.multiselect(
-                label, options, default=defaults, format_func=lambda option: LABELS.get(option, option),
+                label, options, default=defaults,
+                format_func=(lambda option: LABELS.get(option, option)) if key in ("territory", "status") else str,
             )
             scope_mask &= dataframe[column].isin(selected_options)
         available_ids = sorted(dataframe.loc[scope_mask, "id"].dropna().unique().tolist())
@@ -1029,33 +1067,34 @@ if single_office is not None:
         st.subheader("Рекомендации по энергоэффективности")
 
         office_row = filtered.loc[filtered["Месяц"].eq(last_month)]
-
-        office_history = analyzed_dataframe.loc[
-        analyzed_dataframe["id"].astype(str).eq(str(single_office))
-        ].copy()
-
-        recommendations = build_office_recommendations(
-        office_row.iloc[-1],
-        resources,
-        office_history=office_history,
-        )
-
-        if not office_row.empty:
-            recommendations = build_office_recommendations(
-                office_row.iloc[-1],
-                resources,
-            )
-
-            for i, recommendation in enumerate(recommendations, 1):
-                with st.expander(
-                    f"Рекомендация {i}",
-                    expanded=(i == 1),
-                ):
-                    st.markdown(recommendation)
+        if office_row.empty:
+            st.info("Недостаточно данных для формирования рекомендаций.")
         else:
-            st.info(
-                "Недостаточно данных для формирования рекомендаций."
-            )
+            latest = office_row.iloc[-1]
+            office_history = analyzed_dataframe.loc[analyzed_dataframe["id"].eq(single_office)]
+            recommendations = build_office_recommendations(latest, resources, office_history=office_history)
+            if not recommendations:
+                st.info("За выбранный месяц рекомендаций нет.")
+            else:
+                st.caption(
+                    "Суммы показывают, сколько можно было бы сэкономить за месяц при возврате "
+                    "расхода к прогнозу. Для каждого ресурса сумма указана один раз."
+                )
+
+            shown_in = {}
+            for number, (recommendation, affected) in enumerate(recommendations, 1):
+                with st.expander(f"Рекомендация {number}", expanded=(number == 1)):
+                    st.markdown(recommendation)
+                    for name in resources:
+                        if name not in affected:
+                            continue
+                        if name in shown_in:
+                            st.write(f"{name} · оценка в рекомендации № {shown_in[name]}")
+                            continue
+                        amount = latest[f"{name} - потенциальная экономия, ₽"]
+                        effect = "тариф недоступен" if pd.isna(amount) else format_rubles(amount)
+                        st.write(f"{name} · {effect}")
+                        shown_in[name] = number
 
     st.stop()
 
@@ -1208,28 +1247,14 @@ for name, config in resources.items():
 
 monthly = monthly.sort_values("Месяц")
 
-def show_monthly_trend(column, empty_message, *, y_label=None, title=None):
-    points = monthly_value_series(monthly, column)
-    if points.empty:
-        st.info(empty_message)
-        return
-    figure = px.line(points, x="Месяц", y=column, markers=True, title=title)
-    figure.update_layout(
-        xaxis=dict(type="date", tickmode="auto", nticks=10, tickformat="%m.%Y"),
-        yaxis_title=y_label or column,
-    )
-    format_numeric_axis(figure)
-    st.plotly_chart(figure, use_container_width=True)
-
-
 st.subheader("Расход ресурсов по месяцам")
 usage_name = st.selectbox("Ресурс для графика расхода", list(resources))
-show_monthly_trend(f"{usage_name} — расход", "За выбранный период по этому ресурсу нет замеров.")
+show_monthly_trend(monthly, f"{usage_name} — расход", "За выбранный период по этому ресурсу нет замеров.")
 
 st.subheader("Динамика стоимости ресурсов")
 st.caption("Суммы рассчитаны по показаниям с известным тарифом. Записи без тарифа в стоимость не входят.")
 cost_name = st.selectbox("Ресурс для графика стоимости", list(resources))
-show_monthly_trend(cost_name, "За выбранный период нет показаний с тарифом.", y_label="Стоимость, ₽",
+show_monthly_trend(monthly, cost_name, "За выбранный период нет показаний с тарифом.", y_label="Стоимость, ₽",
                    title=f"Затраты на ресурс «{cost_name.lower()}»")
 
 unit_metrics = (
@@ -1245,7 +1270,7 @@ st.subheader("Удельные показатели по сети")
 unit_metric = st.selectbox("Удельный показатель", unit_metrics)
 if unit_metric.endswith("на посетителя"):
     st.caption("В расчёт входят отделения с известным положительным числом посетителей за месяц.")
-show_monthly_trend(unit_metric, "За выбранный период нет данных для этого показателя.")
+show_monthly_trend(monthly, unit_metric, "За выбранный период нет данных для этого показателя.")
 
 st.divider()
 st.subheader(f"Рейтинг отделений за последний месяц ({last_month.strftime('%m.%Y')})")
@@ -1319,28 +1344,26 @@ if not available_offices:
     st.info("Нет значений для выбранного показателя с учётом фильтра.")
 else:
     count_key = "rank_office_count"
-    st.session_state[count_key] = min(st.session_state.get(count_key, 10), available_offices)
+    max_count = min(MAX_RANK_OFFICES, available_offices)
+    saved_count = st.session_state.get(count_key)
+    count = saved_count if type(saved_count) is int else 10
+    count = max(1, min(count, max_count))
+    st.session_state[count_key] = count
     with control_columns[2]:
-        top_n = st.number_input("Количество отделений", min_value=1, max_value=available_offices,
-                                value=None, step=1, key=count_key)
+        entered_count = st.number_input(
+            "Количество отделений", min_value=1, max_value=max_count,
+            value=None, step=1, key=count_key,
+            help=f"Введите целое число от 1 до {max_count}. Если очистить поле, восстановится значение по умолчанию.",
+        )
+    top_n = count if entered_count is None else entered_count
     ascending = rank_direction == "Наименьшие значения"
     ranked_data = ranked_data.sort_values(selected_metric, ascending=ascending).head(top_n)
-    page_size = 12
-    page_count = (top_n + page_size - 1) // page_size
-    page = 1
-    if page_count > 1:
-        page_key = "rank_page"
-        st.session_state[page_key] = min(st.session_state.get(page_key, 1), page_count)
-        page = st.number_input("Страница графика", min_value=1, max_value=page_count,
-                               value=None, step=1, key=page_key)
-    start = (page - 1) * page_size
-    visible_ranks = ranked_data.iloc[start:start + page_size]
     st.caption(
-        f"Места {start + 1}–{start + len(visible_ranks)} из {top_n}. "
-        f"По выбранному показателю доступно {available_offices} отделений."
+        f"На графике {len(ranked_data)} из {available_offices} отделений. "
+        f"Лимит графика — {MAX_RANK_OFFICES}."
     )
     color_column = None if color_option == "Без группировки" else color_option
-    ordered_ids = visible_ranks["id"].tolist()
+    ordered_ids = ranked_data["id"].tolist()
     hover_data = {
         "Регион": True,
         "Городское или сельское": True,
@@ -1354,26 +1377,35 @@ else:
         hover_data[resources[resource_name]["usage"]] = ":.6~g"
         hover_data[f"Суммарная стоимость {resource_name}"] = ":,.2f"
     figure = px.bar(
-        visible_ranks,
-        x=selected_metric,
-        y="id",
-        orientation="h",
+        ranked_data,
+        x="id",
+        y=selected_metric,
+        orientation="v",
         color=color_column,
         hover_data=hover_data,
         title=f"{rank_direction}: {selected_metric}",
     )
-    figure.update_yaxes(
+    dense_chart = len(ranked_data) > 20
+    figure.update_traces(
+        texttemplate="%{y:.4~g}", textposition="outside", textfont_size=11,
+        textangle=-90 if dense_chart else 0, cliponaxis=False,
+    )
+    figure.update_xaxes(
         type="category",
         categoryorder="array",
         categoryarray=ordered_ids,
-        autorange="reversed",
-        title=None,
+        tickmode="array",
+        tickvals=ordered_ids,
+        tickangle=-90,
+        title="ID отделения",
         automargin=True,
     )
-    figure.update_xaxes(rangemode="tozero")
-    format_numeric_axis(figure, axis="x")
+    values = ranked_data[selected_metric]
+    padding = 1.35 if dense_chart else 1.18
+    figure.update_yaxes(range=[min(values.min(), 0) * padding, max(values.max(), 0) * padding or 1])
+    format_numeric_axis(figure)
     figure.update_layout(
-        height=150 + 30 * len(visible_ranks),
+        height=460,
         legend=dict(orientation="h", y=1.02, yanchor="bottom"),
     )
     st.plotly_chart(figure, use_container_width=True)
