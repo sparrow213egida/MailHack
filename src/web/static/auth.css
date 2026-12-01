@@ -1,14 +1,18 @@
 :root {
-  color-scheme: dark;
-  --bg: #171614;
-  --accent: #ff4b4b;
-  --accent-text: #ff7474;
-  --text: #f6f5f2;
-  --muted: #bdb9b1;
-  --surface: #21201d;
-  --field: #2d2b27;
-  --line: #4b4842;
-  --focus: #ff8585;
+  color-scheme: light;
+  --bg: #f4f7fb;
+  --text: #18283e;
+  --muted: #52647a;
+  --surface: #fff;
+  --field: #edf3fa;
+  --line: #ccd8e7;
+  --control-line: #879cb6;
+  --accent: #1858b5;
+  --accent-hover: #12468f;
+  --accent-text: #164b97;
+  --accent-soft: #eaf3ff;
+  --accent-line: #8badde;
+  --success-text: #1c633d;
   --radius: .75rem;
   font-family: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
   font-size: 16px;
@@ -19,8 +23,8 @@
 [hidden] { display: none !important; }
 body { margin: 0; color: var(--text); background: var(--bg); }
 a { color: var(--accent-text); text-underline-offset: .18em; }
-a:hover { color: #ffacac; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+a:hover { color: var(--accent-hover); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .site-header {
   position: sticky;
@@ -141,12 +145,13 @@ input:not([type=checkbox]), select, textarea {
   min-width: 0;
   width: 100%;
   padding: .55rem .7rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: .5rem;
   background: var(--field);
   color: var(--text);
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
+input:user-invalid, select:user-invalid, textarea:user-invalid { border-color: var(--accent-text); }
 input[type=checkbox] { accent-color: var(--accent); margin: 0 .4rem 0 0; }
 input[type=file] { font-size: .87rem; }
 input[type=file]::file-selector-button {
@@ -155,7 +160,7 @@ input[type=file]::file-selector-button {
   font: inherit;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: .3rem;
 }
 select[multiple] { min-height: 9rem; }
@@ -167,7 +172,7 @@ button, .button {
   gap: .35rem;
   min-height: 2.5rem;
   padding: .45rem .85rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: .5rem;
   background: var(--field);
   color: var(--text);
@@ -177,10 +182,10 @@ button, .button {
   cursor: pointer;
 }
 button:hover, .button:hover { color: var(--text); border-color: var(--accent-text); }
-.button-primary { color: #160b0b; background: var(--accent); border-color: var(--accent); }
-.button-primary:hover { color: #160b0b; background: #ff7777; }
-.button-danger { color: var(--accent-text); border-color: #824448; }
-.button-danger:hover { color: #ffd4d4; background: #421f26; }
+.button-primary { color: var(--surface); background: var(--accent); border-color: var(--accent); }
+.button-primary:hover { color: var(--surface); background: var(--accent-hover); border-color: var(--accent-hover); }
+.button-danger { color: var(--accent-text); background: var(--surface); border-color: var(--accent); }
+.button-danger:hover { color: var(--accent-hover); background: var(--accent-soft); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
 .password-row { display: flex; align-items: stretch; gap: .4rem; }
 .password-row input { flex: 1; }
@@ -188,13 +193,13 @@ button:hover, .button:hover { color: var(--text); border-color: var(--accent-tex
 #toggle-password[aria-pressed="true"] .password-slash { display: none; }
 .notice, [role="alert"] {
   padding: .8rem 1rem;
-  border: 1px solid #86434b;
+  border: 1px solid var(--accent-line);
   border-radius: .5rem;
-  background: #361e27;
-  color: #ffd6db;
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 .notice-neutral { border-color: var(--line); color: var(--text); background: var(--field); }
-.notice-success { border-color: #386756; color: #d4f3e7; background: #1c332d; }
+.notice-success { border-color: #9acfb2; color: var(--success-text); background: #eaf7ef; }
 dialog[open] {
   position: static;
   inset: auto;
@@ -258,7 +263,7 @@ figure { margin: 0; }
 .task-occurrences time { white-space: nowrap; }
 .task-occurrences input[type=checkbox] { width: 1.1rem; height: 1.1rem; margin: 0; vertical-align: middle; }
 .task-occurrences input[type=checkbox]:disabled { opacity: .85; }
-.task-completed { color: #b6e7ca; }
+.task-completed { color: var(--success-text); }
 .task-calendar-scroll { overflow-x: auto; margin-bottom: 1rem; }
 .task-calendar { width: 100%; min-width: 44rem; table-layout: fixed; border-collapse: collapse; }
 .task-calendar th, .task-calendar td { border: 1px solid var(--line); }

@@ -10,8 +10,8 @@ from analytics.usage_forecast import (
 
 MAX_HORIZON = 24
 FACT_COLOR = "#8A94A6"
-FORECAST_COLOR = "#2A78D6"
-BAND_COLOR = "rgba(42, 120, 214, 0.18)"
+FORECAST_COLOR = "#1858B5"
+BAND_COLOR = "rgba(24, 88, 181, 0.18)"
 
 cached_forecast = st.cache_data(ttl=3600, max_entries=24, show_spinner="Строим прогноз...")(forecast_resource)
 
