@@ -5,7 +5,7 @@ from io import BytesIO
 
 from PIL import Image
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -175,7 +175,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIn("Осмотреть счётчик", manager.get(
             office + "/calendar?date=2026-12-28",
         ).get_data(as_text=True))
-        self.assertEqual(self.post("employee", complete_url, occurrence_at="2026-12-28T10:00"), 403)
+        self.assertEqual(self.post("employee", complete_url, occurrence_at="2026-12-28T10:00"), 400)
         self.assertEqual(self.post("regional", complete_url, occurrence_at="2026-12-28T10:00"), 403)
         with patch("tasks.reminders.now", return_value=datetime(2026, 12, 29, 12)):
             facilities = self.clients["facilities"]
@@ -222,6 +222,108 @@ class AuthorizationTests(unittest.TestCase):
             ).fetchall()
             self.assertEqual([row["occurrence_at"] for row in remaining], ["2027-01-28T10:00"])
         self.assertEqual(self.post("admin", office + "/delete", confirm="yes"), 303)
+
+    def test_device_journal_shows_next_pending_and_three_latest_completions(self):
+        office = "/offices/OFF-0001"
+        manager = self.clients["manager"]
+        facilities = self.clients["facilities"]
+        created = manager.post(office + "/devices", data={
+            "csrf": self.tokens["manager"], "name": "Фильтр",
+        })
+        self.assertEqual(created.status_code, 303)
+        device_url = created.headers["Location"]
+        self.assertEqual(self.post(
+            "manager", device_url + "/work", title="Заменить фильтр",
+            first_at="11.09.2026 08:46", unit="weeks",
+        ), 303)
+        with closing(connect(self.path)) as conn:
+            task_id = conn.execute("SELECT task_id FROM device_tasks").fetchone()[0]
+        task_url = f"{office}/journal/{task_id}"
+        journal_url = office + "/journal?date=2026-12-01"
+        first = datetime(2026, 9, 11, 8, 46)
+        dates = [(first + timedelta(weeks=week)).isoformat(timespec="minutes") for week in range(8)]
+        checkbox = r'type="checkbox" name="occurrence_at" value="([^"]+)"'
+
+        def journal():
+            return facilities.get(journal_url).get_data(as_text=True)
+
+        def complete(index):
+            self.assertEqual(self.post(
+                "facilities", task_url + "/complete?date=2026-12-01", occurrence_at=dates[index],
+            ), 303)
+
+        self.assertEqual(re.findall(checkbox, journal()), dates[:1])
+        complete(1)
+        self.assertEqual(re.findall(checkbox, journal()), dates[:1])
+        for index in (0, 2, 3, 4, 5, 6):
+            complete(index)
+        page = journal()
+        self.assertEqual(re.findall(checkbox, page), dates[7:])
+        self.assertEqual(page.count('checked disabled aria-label="Выполнено'), 3)
+        self.assertIn("до 3 последних отметок", page)
+        self.assertNotIn(f'<time datetime="{dates[0]}">', page)
+        self.assertIn(task_url + "/history", page)
+
+        history = facilities.get(task_url + "/history").get_data(as_text=True)
+        for occurrence in dates[:7]:
+            self.assertIn(f'<time datetime="{occurrence}+03:00">', history)
+        self.assertNotIn(f'<time datetime="{dates[7]}+03:00">', history)
+        self.assertEqual(self.clients["other"].get(task_url + "/history").status_code, 403)
+
+    def test_device_weekly_backlog_confirmation_and_deletion(self):
+        office = "/offices/OFF-0001"
+        manager = self.clients["manager"]
+        employee = self.clients["employee"]
+        created = manager.post(office + "/devices", data={
+            "csrf": self.tokens["manager"], "name": "Фильтр",
+        })
+        self.assertEqual(created.status_code, 303)
+        device_url = created.headers["Location"]
+        card = manager.get(device_url).get_data(as_text=True)
+        self.assertIn('data-date-mask="minutes" maxlength="16"', card)
+
+        work = {"title": "Заменить фильтр", "unit": "weeks"}
+        self.assertEqual(self.post("manager", device_url + "/work", **work, first_at="11.09.200167 08:46"), 400)
+        self.assertEqual(self.post("manager", device_url + "/work", **work, first_at="06.11.2026 08:46"), 303)
+        with closing(connect(self.path)) as conn:
+            task_id = conn.execute("SELECT task_id FROM device_tasks").fetchone()[0]
+        task_url = f"{office}/journal/{task_id}"
+        with patch("catalog.devices.now", return_value=datetime(2026, 12, 1, 12)):
+            card = manager.get(device_url).get_data(as_text=True)
+            self.assertIn("date=2026-12-04", card)
+            self.assertIn("view=month", card)
+        journal = employee.get(office + "/journal?view=month&date=2026-11-06").get_data(as_text=True)
+        self.assertIn(f'id="task-{task_id}"', journal)
+        self.assertIn('name="confirm_other"', journal)
+
+        with patch("tasks.reminders.now", return_value=datetime(2026, 12, 1, 12)):
+            inbox = manager.get("/inbox").get_data(as_text=True)
+            for day in ("06", "13", "20", "27"):
+                self.assertIn(f"{day}.11.2026 08:46", inbox)
+            self.assertIn("04.12.2026 08:46", inbox)
+            self.assertIn('name="confirm_other"', inbox)
+            first = "2026-11-06T08:46"
+            self.assertEqual(self.post("employee", task_url + "/complete", occurrence_at=first), 400)
+            self.assertEqual(self.post("employee", task_url + "/complete", occurrence_at=first, confirm_other="yes"), 303)
+            inbox = manager.get("/inbox").get_data(as_text=True)
+            self.assertNotIn("06.11.2026 08:46", inbox)
+            self.assertIn("13.11.2026 08:46", inbox)
+            history = employee.get("/inbox?view=completed").get_data(as_text=True)
+            self.assertIn("Заменить фильтр", history)
+            self.assertIn("Выполнил: employee", history)
+
+        delete_url = device_url + "/delete"
+        self.assertEqual(employee.get(delete_url).status_code, 403)
+        self.assertEqual(manager.get(delete_url).status_code, 200)
+        self.assertEqual(self.post("manager", delete_url), 400)
+        self.assertEqual(manager.get(device_url).status_code, 200)
+        self.assertEqual(self.post("manager", delete_url, confirm="yes"), 303)
+        self.assertEqual(manager.get(device_url).status_code, 404)
+        with closing(connect(self.path)) as conn:
+            self.assertIsNone(conn.execute("SELECT id FROM tasks WHERE id=?", (task_id,)).fetchone())
+            self.assertIsNone(conn.execute(
+                "SELECT task_id FROM task_occurrence_completions WHERE task_id=?", (task_id,),
+            ).fetchone())
 
     def test_personal_and_monthly_reminders_follow_assignments_and_actual_records(self):
         office = "/offices/OFF-0001"

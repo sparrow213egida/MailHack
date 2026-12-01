@@ -32,7 +32,7 @@ def parse_time(value):
                 return parsed
         except ValueError:
             pass
-    abort(400, "Укажите корректные дату и время.")
+    abort(400, "Укажите корректные дату и время. В формате ДД.ММ.ГГГГ ЧЧ:ММ год должен содержать четыре цифры.")
 
 
 def selected_period(default_view):
@@ -71,11 +71,14 @@ def office_assignees(conn, office_id):
 
 def can_complete_task(task, actor):
     return (task["device_id"] is None or actor["role"] in DEVICE_EDITORS
+            or actor["role"] == AccessLevel.BRANCH_EMPLOYEE
             or task["assignee"] == actor["user_id"])
 
 
-def can_view_task(task, actor):
-    return actor["role"] != AccessLevel.BRANCH_EMPLOYEE or can_complete_task(task, actor)
+def needs_completion_confirmation(task, actor):
+    if task["assignee"] is not None:
+        return task["assignee"] != actor["user_id"]
+    return task["device_id"] is not None and actor["role"] != AccessLevel.FACILITIES_SERVICE
 
 
 def can_reopen_task(task, actor, completed_by):
@@ -85,10 +88,7 @@ def can_reopen_task(task, actor, completed_by):
 
 
 def office_tasks(conn, office_id, order):
-    return [
-        task for task in conn.execute(OFFICE_TASK_QUERY + order, (office_id,))
-        if can_view_task(task, g.identity)
-    ]
+    return conn.execute(OFFICE_TASK_QUERY + order, (office_id,)).fetchall()
 
 
 def create_task(conn, office_id, device_id=None):
@@ -169,6 +169,63 @@ def task_occurrences(conn, office_id, period, tasks):
     return occurrences
 
 
+def device_completion_history(conn, task_id, limit, offset=0):
+    return conn.execute(
+        """SELECT c.occurrence_at, c.completed_at, c.completed_by, u.username
+           FROM task_occurrence_completions c JOIN users u ON u.id=c.completed_by
+           WHERE c.task_id=?
+           ORDER BY c.completed_at DESC, c.occurrence_at DESC
+           LIMIT ? OFFSET ?""",
+        (task_id, limit, offset),
+    ).fetchall()
+
+
+def next_pending_occurrence(conn, task):
+    schedule = read_schedule(task)
+    dates = schedule.between(schedule.first, datetime(LAST_YEAR + 1, 1, 1))
+    due = next(dates, None)
+    for row in conn.execute(
+        "SELECT occurrence_at FROM task_occurrence_completions WHERE task_id=? ORDER BY occurrence_at",
+        (task["id"],),
+    ):
+        if due is None or row["occurrence_at"] > date_key(due):
+            break
+        if row["occurrence_at"] == date_key(due):
+            due = next(dates, None)
+    return due
+
+
+def device_journal_rows(conn, task, actor):
+    due = next_pending_occurrence(conn, task)
+    rows = [{"due": due, "key": date_key(due), "completed": None}] if due is not None else []
+    for completion in device_completion_history(conn, task["id"], 3):
+        rows.append({
+            "due": datetime.fromisoformat(completion["occurrence_at"]),
+            "key": completion["occurrence_at"],
+            "completed": completion["username"],
+            "completed_at": completion["completed_at"],
+            "can_reopen": can_reopen_task(task, actor, completion["completed_by"]),
+        })
+    return rows
+
+
+def device_work_history(office_id, entry_id):
+    require_office(office_id)
+    conn = get_db()
+    task = conn.execute(OFFICE_TASK_QUERY + " AND t.id=?", (office_id, entry_id)).fetchone()
+    if task is None or task["device_id"] is None or not task["unit"]:
+        abort(404)
+    page = request.args.get("page", 1, type=int)
+    if not 1 <= page <= 2**31 - 1:
+        abort(400, "Укажите корректный номер страницы.")
+    page_size = 50
+    rows = device_completion_history(conn, entry_id, page_size + 1, (page - 1) * page_size)
+    return render_template(
+        "device_work_history.html", office=office_id, task=task, page=page,
+        rows=rows[:page_size], has_next=len(rows) > page_size,
+    )
+
+
 def journal(office_id):
     require_office(office_id)
     conn = get_db()
@@ -182,10 +239,15 @@ def journal(office_id):
         return redirect(url_for("postal.journal", office_id=office_id, view=period.view, date=due.date()), code=303)
     tasks = office_tasks(conn, office_id, " ORDER BY t.id DESC")
     people = office_assignees(conn, office_id) if can_create else []
+    recurring_devices = [task for task in tasks if task["unit"] and task["device_id"] is not None]
+    recurring_tasks = [task for task in tasks if task["unit"] and task["device_id"] is None]
+    occurrences = task_occurrences(conn, office_id, period, recurring_tasks) if recurring_tasks else {}
+    occurrences.update({task["id"]: device_journal_rows(conn, task, g.identity) for task in recurring_devices})
     return render_template(
         "tasks.html", tasks=tasks, office=office_id, people=people, can_create=can_create,
-        period=period, units=UNITS, occurrences=task_occurrences(conn, office_id, period, tasks),
+        period=period, units=UNITS, occurrences=occurrences, show_period=bool(recurring_tasks),
         can_complete={task["id"] for task in tasks if can_complete_task(task, g.identity)},
+        confirm_other={task["id"] for task in tasks if needs_completion_confirmation(task, g.identity)},
         can_reopen={task["id"] for task in tasks if can_reopen_task(task, g.identity, task["completed_by"])},
     )
 
@@ -245,7 +307,7 @@ def complete_entry(office_id, entry_id):
     if pending or completing_single:
         actor_id = g.identity["user_id"]
         completed_at = datetime.now(MOSCOW).replace(tzinfo=None).isoformat(timespec="microseconds")
-        if task["assignee"] not in (None, actor_id) and request.form.get("confirm_other") != "yes":
+        if needs_completion_confirmation(task, g.identity) and request.form.get("confirm_other") != "yes":
             abort(400, "Это чужая задача. Подтвердите выполнение в журнале.")
         with conn:
             if completing_single:
