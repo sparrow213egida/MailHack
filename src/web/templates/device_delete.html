@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block layout %}layout-narrow{% endblock %}
+{% block title %}Удалить прибор · MailHack{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Удалить прибор «{{ device.name }}»?</h1>
+  <p>Будут удалены связанные с прибором работы, их расписания и отметки выполнения.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+    <label><span><input type="checkbox" name="confirm" value="yes" required> Да, удалить прибор и связанные работы.</span></label>
+    <div class="actions">
+      <button type="submit" class="button-danger">Удалить прибор</button>
+      <a class="button" href="{{ url_for('postal.device_card', office_id=office_id, device_id=device.id) }}">Отмена</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

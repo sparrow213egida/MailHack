@@ -5,6 +5,9 @@
 <p class="eyebrow"><a href="{{ url_for('postal.office_devices', office_id=office_id) }}">Приборы отделения № {{ office_id }}</a></p>
 <header class="page-intro">
 <h1>{{ device.name }}</h1>
+{% if can_edit %}
+<a class="button button-danger" href="{{ url_for('postal.delete_device', office_id=office_id, device_id=device.id) }}">Удалить прибор</a>
+{% endif %}
 </header>
 {% if device.inventory_number or device.location or device.parameters or device.catalog_type_name %}
 <section class="panel">
@@ -25,8 +28,9 @@
 <ul class="list-cards">
 {% for work in works %}
 <li>
-  <a href="{{ url_for('postal.journal', office_id=office_id, date=work.first_at[:10], _anchor='task-' ~ work.id) }}"><strong>{{ work.title }}</strong></a>
+  <a href="{{ url_for('postal.journal', office_id=office_id, date=work.journal_date, view='month' if work.unit else 'week', _anchor='task-' ~ work.id) }}"><strong>{{ work.title }}</strong></a>
   <p class="item-meta">{% if work.work_type_name %}{{ work.work_type_name }} · {% endif %}{{ work.assigned_name or 'Служба эксплуатации' }} · {{ work.first_at[8:10] }}.{{ work.first_at[5:7] }}.{{ work.first_at[:4] }} {{ work.first_at[11:] }} МСК{% if work.unit %} · интервал {{ work.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[work.unit] }}{% endif %}</p>
+  {% if work.next_due %}<p class="item-meta">Следующий срок по расписанию · {{ work.next_due.strftime('%d.%m.%Y %H:%M') }} МСК</p>{% endif %}
 </li>
 {% endfor %}
 </ul>
@@ -47,10 +51,13 @@
     </select>
   </label>
   <div class="form-grid">
-    <label>Срок или первое исполнение (МСК) <input name="first_at" type="datetime-local" required></label>
+    <label>Срок или первое исполнение (МСК)
+      <input name="first_at" type="text" inputmode="numeric" data-date-mask="minutes" maxlength="16"
+             pattern="[0-9]{2}[.][0-9]{2}[.][0-9]{4} [0-9]{2}:[0-9]{2}" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ" required>
+    </label>
     <label>Повторение <select name="unit"><option value="">Разовая работа</option>{% for unit, label in units.items() %}<option value="{{ unit }}">{{ label }}</option>{% endfor %}</select></label>
     <label>Интервал повтора (по умолчанию 1)
-      <input name="interval" type="number" placeholder="Например, 2 для повтора раз в два месяца" min="1" max="9999">
+      <input name="interval" type="number" placeholder="Например, 2 для повтора раз в два месяца" value="1" min="1" max="9999" step="1">
     </label>
   </div>
   <button class="button-primary">Запланировать</button>

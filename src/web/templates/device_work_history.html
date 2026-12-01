@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}История выполнения · {{ task.title }}{% endblock %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.journal', office_id=office, _anchor='task-' ~ task.id) }}">К работе в журнале</a></p>
+<header class="page-intro">
+  <h1>История выполнения</h1>
+  <p>{{ task.title }} · {{ task.device_name }} · Отделение № {{ office }}</p>
+</header>
+<section class="panel">
+  {% if rows %}
+  <div class="task-table-scroll">
+    <table class="task-occurrences">
+      <thead><tr><th scope="col">Срок (МСК)</th><th scope="col">Выполнил</th><th scope="col">Отметка выполнения (МСК)</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+        {% set due = row.occurrence_at %}
+        {% set completed = row.completed_at %}
+        <tr>
+          <td><time datetime="{{ due }}+03:00">{{ due[8:10] }}.{{ due[5:7] }}.{{ due[:4] }} {{ due[11:16] }}</time></td>
+          <td>{{ row.username }}</td>
+          <td>{% if completed %}<time datetime="{{ completed }}+03:00">{{ completed[8:10] }}.{{ completed[5:7] }}.{{ completed[:4] }} {{ completed[11:16] }}</time>{% else %}—{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>{{ "Отметок выполнения пока нет." if page == 1 else "На этой странице отметок нет." }}</p>
+  {% endif %}
+  {% if page > 1 or has_next %}
+  <nav class="actions" aria-label="Страницы истории">
+    {% if page > 1 %}<a class="button" href="{{ url_for('postal.device_work_history', office_id=office, entry_id=task.id, page=page-1) }}">Назад</a>{% endif %}
+    <span>Страница {{ page }}</span>
+    {% if has_next %}<a class="button" href="{{ url_for('postal.device_work_history', office_id=office, entry_id=task.id, page=page+1) }}">Далее</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

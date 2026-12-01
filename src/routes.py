@@ -24,12 +24,14 @@ ERROR_RETURN_VIEWS = {
     "postal.journal": ("journal", ("office_id",)),
     "postal.complete_entry": ("journal", ("office_id",)),
     "postal.reopen_entry": ("journal", ("office_id",)),
+    "postal.device_work_history": ("journal", ("office_id",)),
     "postal.task_calendar": ("task_calendar", ("office_id",)),
     "postal.office_card": ("office_card", ("office_id",)),
     "postal.save_office_plan": ("office_card", ("office_id",)),
     "postal.office_devices": ("office_devices", ("office_id",)),
     "postal.device_card": ("device_card", ("office_id", "device_id")),
     "postal.add_device_work": ("device_card", ("office_id", "device_id")),
+    "postal.delete_device": ("device_card", ("office_id", "device_id")),
     "postal.office_attendance": ("office_attendance", ("office_id",)),
     "postal.office_custom_data": ("office_custom_data", ("office_id",)),
     "postal.export_office_custom_data": ("office_custom_data", ("office_id",)),
@@ -130,6 +132,7 @@ api.add_url_rule("/offices/<office_id>/plan/<int:position>", view_func=office_ca
 api.add_url_rule("/offices/<office_id>/devices", view_func=devices.office_devices, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/devices/<int:device_id>", view_func=devices.device_card, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/devices/<int:device_id>/work", view_func=devices.add_device_work, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/devices/<int:device_id>/delete", view_func=devices.delete_device, methods=["GET", "POST"])
 
 
 api.add_url_rule("/offices/<office_id>/attendance", view_func=attendance.office_attendance, methods=["GET", "POST"])
@@ -148,6 +151,7 @@ api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>/rollback/<int:revi
 
 
 api.add_url_rule("/offices/<office_id>/journal", view_func=task_views.journal, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/history", view_func=task_views.device_work_history)
 api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/complete",
                  view_func=task_views.complete_entry, methods=["POST"])
 api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/reopen",

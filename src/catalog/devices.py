@@ -1,12 +1,14 @@
 import json
+from datetime import datetime
 
 from flask import abort, g, redirect, render_template, request, url_for
 
 from accounts.auth import get_db, validate_csrf
 from accounts.permissions import require_office
+from catalog.catalog_admin import require_confirmation
 from catalog.configurable import catalog_choice, catalog_options
-from tasks.schedule import UNITS
-from tasks.task_views import DEVICE_EDITORS, OFFICE_TASK_QUERY, can_view_task, create_task, office_assignees
+from tasks.schedule import LAST_YEAR, UNITS, now
+from tasks.task_views import DEVICE_EDITORS, OFFICE_TASK_QUERY, create_task, office_assignees, read_schedule
 
 
 def can_edit_devices():
@@ -92,17 +94,44 @@ def device_card(office_id, device_id):
                 (*values, office_id, device_id),
             )
         return redirect(url_for("postal.device_card", office_id=office_id, device_id=device_id), code=303)
-    works = [
-        work for work in conn.execute(
-            OFFICE_TASK_QUERY + " AND d.id=? ORDER BY s.first_at, t.id", (office_id, device_id),
-        ) if can_view_task(work, g.identity)
-    ]
+    current = now()
+    works = []
+    for work in conn.execute(
+        OFFICE_TASK_QUERY + " AND d.id=? ORDER BY s.first_at, t.id", (office_id, device_id),
+    ):
+        schedule = read_schedule(work)
+        next_due = next(schedule.between(current, datetime(LAST_YEAR + 1, 1, 1)), None) if work["unit"] else None
+        works.append(dict(work, next_due=next_due, journal_date=(next_due or schedule.first).date()))
     return render_template(
         "device_card.html", office_id=office_id, device=device, works=works, can_edit=can_edit,
         people=office_assignees(conn, office_id) if can_edit else (), units=UNITS,
         equipment_types=catalog_options(conn, "equipment_type", device["catalog_type_id"]) if can_edit else (),
         work_types=catalog_options(conn, "work_type") if can_edit else (),
     )
+
+
+def delete_device(office_id, device_id):
+    require_office(office_id)
+    if not can_edit_devices():
+        abort(403)
+    conn = get_db()
+    device = office_device(conn, office_id, device_id)
+    if request.method == "GET":
+        return render_template("device_delete.html", office_id=office_id, device=device)
+
+    require_confirmation()
+    with conn:
+        task_ids = conn.execute("SELECT task_id FROM device_tasks WHERE device_id=?", (device_id,)).fetchall()
+        conn.executemany(
+            "DELETE FROM task_reminder_seen WHERE office=? AND (reminder_key=? OR reminder_key LIKE ?)",
+            ((office_id, f"task:{row['task_id']}", f"task:{row['task_id']}:%") for row in task_ids),
+        )
+        conn.execute(
+            "DELETE FROM tasks WHERE office=? AND id IN (SELECT task_id FROM device_tasks WHERE device_id=?)",
+            (office_id, device_id),
+        )
+        conn.execute("DELETE FROM office_devices WHERE office=? AND id=?", (office_id, device_id))
+    return redirect(url_for("postal.office_devices", office_id=office_id), code=303)
 
 
 def add_device_work(office_id, device_id):
