@@ -6,6 +6,9 @@
   <title>{% block title %}MailHack{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
   <script src="{{ url_for('static', filename='date-input.js') }}" defer></script>
+  {% if g.identity and g.identity.user_id %}
+  <script src="{{ url_for('static', filename='task-notifications.js') }}" defer></script>
+  {% endif %}
 </head>
 <body>
   <header class="site-header">
@@ -15,6 +18,12 @@
         {% if request.endpoint != 'auth.manual' %}<a class="button" href="{{ url_for('auth.manual') }}">Руководство</a>{% endif %}
         {% if g.identity and g.identity.user_id %}
           {% if request.endpoint != 'postal.choose_office' %}<a class="button" href="{{ url_for('postal.choose_office') }}">Личный кабинет</a>{% endif %}
+          <a class="button task-notification-link" href="{{ url_for('postal.inbox') }}"
+             data-task-notifications="{{ url_for('postal.notifications') }}" data-csrf="{{ g.identity.csrf }}"
+             {% if request.endpoint == 'postal.inbox' %}aria-current="page" {% endif %}
+             {% if has_unread_tasks %}aria-label="Мои задачи, есть новые уведомления"{% endif %}>
+            Мои задачи<span class="task-notification-dot" aria-hidden="true"{% if not has_unread_tasks %} hidden{% endif %}></span>
+          </a>
           <form method="post" action="{{ url_for('auth.logout') }}">
             <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
             <button>Выйти</button>

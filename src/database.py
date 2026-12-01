@@ -190,6 +190,56 @@ def init_db(conn: sqlite3.Connection) -> None:
                                 SELECT office, month, resource, rate FROM office_tariffs_before_v9""")
                 conn.execute("DROP TABLE office_tariffs_before_v9")
             conn.execute("PRAGMA user_version = 9")
+        if version < 10:
+            conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+            conn.execute("ALTER TABLE task_occurrence_completions ADD COLUMN completed_at TEXT")
+            conn.execute("""
+                CREATE TABLE office_devices (
+                    id INTEGER PRIMARY KEY,
+                    office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    inventory_number TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    parameters TEXT NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX office_devices_office ON office_devices(office)")
+            conn.execute("""
+                CREATE TABLE device_tasks (
+                    task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                    device_id INTEGER NOT NULL REFERENCES office_devices(id)
+                )
+            """)
+            conn.execute("CREATE INDEX device_tasks_device ON device_tasks(device_id)")
+            conn.execute("""
+                CREATE TABLE office_reporting_start (
+                    office TEXT PRIMARY KEY REFERENCES access_offices(office) ON DELETE CASCADE,
+                    first_month TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                INSERT INTO office_reporting_start
+                SELECT office, date('now', '+3 hours', 'start of month') FROM access_offices
+            """)
+            conn.execute("""
+                CREATE TRIGGER start_office_reporting AFTER INSERT ON access_offices
+                BEGIN
+                    INSERT INTO office_reporting_start
+                    VALUES (NEW.office, date('now', '+3 hours', 'start of month'));
+                END
+            """)
+            conn.execute("PRAGMA user_version = 10")
+        if version < 11:
+            conn.execute("""
+                CREATE TABLE task_reminder_seen (
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                    reminder_key TEXT NOT NULL,
+                    PRIMARY KEY (user_id, reminder_key)
+                )
+            """)
+            conn.execute("CREATE INDEX task_reminder_seen_office ON task_reminder_seen(office)")
+            conn.execute("PRAGMA user_version = 11")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:

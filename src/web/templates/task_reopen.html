@@ -1,0 +1,9 @@
+{% macro reopen_form(action, csrf, version, occurrence=none, return_to=none, form_id=none) %}
+<form method="post" action="{{ action }}"{% if form_id %} id="{{ form_id }}" hidden{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="expected_completed_at" value="{{ version or '' }}">
+  {% if occurrence %}<input type="hidden" name="occurrence_at" value="{{ occurrence }}">{% endif %}
+  {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+  {% if not form_id %}<button>Отменить выполнение</button>{% endif %}
+</form>
+{% endmacro %}

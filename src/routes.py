@@ -5,12 +5,13 @@ from flask import Blueprint, Response, abort, g, redirect, render_template, requ
 from accounts import permissions
 from accounts.access import dashboard_scope
 from analytics import analytics_import
-from catalog import attendance, catalog_admin, office_cards
+from catalog import attendance, catalog_admin, devices, office_cards
 from catalog.office_filters import OFFICE_FILTERS
 from metering import meters, tariffs
-from tasks import task_views
+from tasks import reminders, task_views
 
 api = Blueprint("postal", __name__)
+api.app_context_processor(reminders.reminder_nav)
 
 
 CABINET_ERROR_FORMS = {
@@ -22,8 +23,12 @@ CABINET_ERROR_FORMS = {
 ERROR_RETURN_VIEWS = {
     "postal.journal": ("journal", ("office_id",)),
     "postal.complete_entry": ("journal", ("office_id",)),
+    "postal.reopen_entry": ("journal", ("office_id",)),
     "postal.task_calendar": ("task_calendar", ("office_id",)),
     "postal.office_card": ("office_card", ("office_id",)),
+    "postal.office_devices": ("office_devices", ("office_id",)),
+    "postal.device_card": ("device_card", ("office_id", "device_id")),
+    "postal.add_device_work": ("device_card", ("office_id", "device_id")),
     "postal.office_attendance": ("office_attendance", ("office_id",)),
     "postal.delete_office": ("office_card", ("office_id",)),
     "postal.office_tariffs": ("office_tariffs", ("office_id",)),
@@ -116,6 +121,9 @@ def office_dashboard(office_id: str) -> Response:
 
 api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, methods=["GET", "POST", "PATCH"])
 api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
+api.add_url_rule("/offices/<office_id>/devices", view_func=devices.office_devices, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/devices/<int:device_id>", view_func=devices.device_card, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/devices/<int:device_id>/work", view_func=devices.add_device_work, methods=["POST"])
 
 
 api.add_url_rule("/offices/<office_id>/attendance", view_func=attendance.office_attendance, methods=["GET", "POST"])
@@ -133,10 +141,10 @@ api.add_url_rule("/offices/<office_id>/usage/<int:reading_id>/rollback/<int:revi
 api.add_url_rule("/offices/<office_id>/journal", view_func=task_views.journal, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/complete",
                  view_func=task_views.complete_entry, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/journal/<int:entry_id>/reopen",
+                 view_func=task_views.reopen_entry, methods=["POST"])
 api.add_url_rule("/offices/<office_id>/calendar", view_func=task_views.task_calendar)
 
 
-@api.get("/inbox")
-def inbox() -> Response:
-    """Входящие сообщения и напоминания."""
-    raise NotImplementedError
+api.add_url_rule("/inbox", view_func=reminders.inbox)
+api.add_url_rule("/inbox/notifications", view_func=reminders.notifications, methods=["GET", "POST"])

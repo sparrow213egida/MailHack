@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "task_reopen.html" import reopen_form %}
+{% block title %}Мои задачи · MailHack{% endblock %}
+{% block content %}
+<header class="page-intro">
+<h1>Мои задачи</h1>
+<nav class="actions" aria-label="Разделы моих задач">
+  <a class="button{% if not show_completed %} button-primary{% endif %}" href="{{ url_for('postal.inbox') }}"{% if not show_completed %} aria-current="page"{% endif %}>Текущие</a>
+  <a class="button{% if show_completed %} button-primary{% endif %}" href="{{ url_for('postal.inbox', view='completed') }}"{% if show_completed %} aria-current="page"{% endif %}>Выполненное</a>
+</nav>
+</header>
+{% if not has_items %}
+<p class="notice notice-neutral">{{ 'У вас пока нет выполненных задач.' if show_completed else 'У вас пока нет открытых задач и ближайших напоминаний.' }}</p>
+{% endif %}
+{% for title, items in groups.items() if items %}
+<section class="panel">
+{% if not show_completed %}<h2>{{ title }}</h2>{% endif %}
+<ul class="list-cards">
+{% for item in items %}
+<li{% if not show_completed %} data-reminder-key="{{ item.notification_key }}"{% endif %}>
+  <a href="{{ item.url }}"><strong>{{ item.title }}</strong></a>
+  <p class="item-meta">
+    Отделение № {{ item.office }}{% if item.detail %} · {{ item.detail }}{% endif %}
+    {% if item.due and (not show_completed or item.completed_by) %}
+      · {% if show_completed %}Срок {% endif %}<time datetime="{{ item.due.isoformat(timespec='minutes') }}+03:00">{{ item.due.strftime('%d.%m.%Y %H:%M') }} МСК</time>
+    {% endif %}
+  </p>
+  {% if show_completed %}
+  <p class="task-completed">
+    {% if item.completed_by %}Выполнил: {{ item.completed_by }}{% else %}Данные внесены{% endif %}
+    {% if item.completed_at %} · <time datetime="{{ item.completed_at.isoformat(timespec='minutes') }}+03:00">{{ item.completed_at.strftime('%d.%m.%Y %H:%M') }} МСК</time>{% endif %}
+  </p>
+  {% if item.task_id is not none %}
+  {{ reopen_form(url_for('postal.reopen_entry', office_id=item.office, entry_id=item.task_id, date=(item.due or current).date()), g.identity.csrf, item.completion_version, item.occurrence, return_to='completed') }}
+  {% endif %}
+  {% elif item.task_id is not none %}
+  <form method="post" action="{{ url_for('postal.complete_entry', office_id=item.office, entry_id=item.task_id, date=(item.due or current).date()) }}">
+    <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+    <input type="hidden" name="return_to" value="inbox">
+    {% if item.occurrence %}<input type="hidden" name="occurrence_at" value="{{ item.occurrence }}">{% endif %}
+    <button>Отметить выполненной</button>
+  </form>
+  {% endif %}
+</li>
+{% endfor %}
+</ul>
+</section>
+{% endfor %}
+{% endblock %}

@@ -5,6 +5,7 @@
 <p class="muted">{{ office.region }}{% if office.territory %} · {{ labels.get(office.territory, office.territory) }}{% endif %}{% if office.status %} · {{ labels.get(office.status, office.status) }}{% endif %}</p>
 <nav class="actions" aria-label="Действия с отделением">
 <a class="button" href="{{ url_for('postal.journal', office_id=office_id) }}">Задачи</a>
+<a class="button" href="{{ url_for('postal.office_devices', office_id=office_id) }}">Приборы</a>
 <a class="button" href="{{ url_for('postal.task_calendar', office_id=office_id) }}">Календарь</a>
 <a class="button" href="{{ url_for('postal.resource_usage', office_id=office_id) }}">Показания и расход</a>
 <a class="button" href="{{ url_for('postal.office_attendance', office_id=office_id) }}">Посещаемость</a>

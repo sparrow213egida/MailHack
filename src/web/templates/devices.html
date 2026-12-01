@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Приборы · {{ office_id }}{% endblock %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
+<header class="page-intro">
+<h1>Приборы отделения № {{ office_id }}</h1>
+</header>
+<section class="panel">
+<h2>Список приборов</h2>
+{% if devices %}
+<ul class="list-cards">
+{% for device in devices %}
+<li>
+  <a href="{{ url_for('postal.device_card', office_id=office_id, device_id=device.id) }}"><strong>{{ device.name }}</strong></a>
+  {% if device.inventory_number or device.location %}
+  <p class="item-meta">{{ [device.inventory_number, device.location] | reject('equalto', '') | join(' · ') }}</p>
+  {% endif %}
+</li>
+{% endfor %}
+</ul>
+{% else %}<p>В отделении пока нет приборов.</p>{% endif %}
+</section>
+{% if can_edit %}
+<section class="panel">
+<h2>Добавить прибор</h2>
+<form method="post">
+  {% set device = {} %}
+  {% include "_device_fields.html" %}
+  <button class="button-primary">Добавить прибор</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}
