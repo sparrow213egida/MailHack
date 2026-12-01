@@ -22,7 +22,7 @@
 {% for key, label, values in filters %}
 <label>{{ label }} <select name="{{ key }}">
 <option value="">Все</option>
-{% for value in values %}<option value="{{ value }}" {% if value == selected.get(key) %}selected{% endif %}>{{ labels.get(value, value) }}</option>{% endfor %}
+{% for value in values %}<option value="{{ value }}" {% if value == selected.get(key) %}selected{% endif %}>{{ labels.get(value, value) if key in ('territory', 'status') else value }}</option>{% endfor %}
 </select></label>
 {% endfor %}
 </div>
