@@ -7,7 +7,6 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sklearn.linear_model import LinearRegression
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from models import AccessLevel
@@ -17,11 +16,12 @@ from analytics.analytics_data import (
     MAX_ANALYTICS_YEAR, MIN_ANALYTICS_YEAR, active_meter_rows, meter_date_supported,
     office_catalog, real_data_rows, scoped_office_ids,
 )
-from analytics.dashboard_series import add_anomaly_flags, calendar_lags
+from analytics.dashboard_series import add_anomaly_flags
 from analytics.dashboard_views import (
     format_numeric_axis, render_navigation, show_dashboard_table, show_monthly_trend, show_office_values,
 )
 from analytics.forecast_section import show_forecast
+from analytics.usage_regression import LAG_MONTHS, expected_usage
 from metering.meter_data import OFFICE_TOTAL_METER, RESOURCES
 from catalog.office_filters import LABELS, OFFICE_FILTERS
 from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
@@ -60,13 +60,12 @@ def check_access():
 check_access()
 render_navigation(identity["csrf"], can_import=scope[0] in ("all", "region"))
 st.title("Энергоэффективность отделений почтовой связи")
-st.caption("Мониторинг ресурсов, временная проверка прогнозов и выявление перерасхода")
+st.caption("Мониторинг ресурсов, прогноз расхода и выявление перерасхода")
 
 DATA_FILE = DEFAULT_METRICS_CSV
 DATABASE_URL = os.getenv("DATABASE_URL")
-MIN_TRAIN_MONTHS = 6
+NETWORK_TTL_SECONDS = 60
 MODEL_TTL_SECONDS = 24 * 60 * 60
-EPSILON = 1e-6
 MAX_RANK_OFFICES = 50
 
 RESOURCE_LABELS = {
@@ -248,192 +247,27 @@ def load_data(source, data_scope, requested_office=None):
 
 
 
-def build_feature_matrix(dataframe, usage_column, use_heating_season=False):
-    ordered = dataframe.sort_values(["id", "Месяц"]).copy()
-    features = calendar_lags(ordered, {
-        usage_column: {f"Лаг {lag}": lag for lag in range(1, 7)},
-        "Кол-во посетителей": {f"Посетители лаг {lag}": lag for lag in range(1, 4)},
-    })
-    features["Площадь участка"] = ordered["Площадь участка"]
-
-    month_number = ordered["Месяц"].dt.month.astype(float)
-    features["Месяц sin"] = np.sin(2 * np.pi * month_number / 12)
-    features["Месяц cos"] = np.cos(2 * np.pi * month_number / 12)
-
-    # Этот признак добавляется только для газа и тепла.
-    if use_heating_season:
-        features["Отопительный сезон"] = (
-            ordered["Месяц"].dt.month.isin([11, 12, 1, 2, 3])
-        ).astype(float)
-
-    categorical = ordered[
-        ["Регион", "Городское или сельское", "Открытые и закрытые"]
-    ].fillna("Не указано").astype(str)
-    encoded = pd.get_dummies(
-        categorical,
-        columns=categorical.columns.tolist(),
-        dtype=float,
-        drop_first=True,
-    )
-    features = pd.concat([features, encoded], axis=1)
-    features = features.replace([np.inf, -np.inf], np.nan)
-    return features.astype(float)
+@st.cache_data(ttl=NETWORK_TTL_SECONDS, max_entries=2, show_spinner=False)
+def load_cached_network(source):
+    return load_data(source, ("all", ""), None)[0]
 
 
-
-def fit_and_predict_month(features, target, train_indices, test_indices):
-    x_train = features.loc[train_indices].copy()
-    x_test = features.loc[test_indices].copy()
-    y_train = target.loc[train_indices].astype(float)
-
-    medians = x_train.median(axis=0, numeric_only=True)
-    useful = medians.notna() & x_train.notna().any(axis=0)
-    constant = x_train.nunique(dropna=True) <= 1
-    keep = useful & ~constant
-    if keep.any():
-        x_train = x_train.loc[:, keep]
-        x_test = x_test.loc[:, keep]
-        medians = medians[keep]
-    else:
-        medians = pd.Series(dtype=float)
-
-    x_train = x_train.fillna(medians).fillna(0)
-    x_test = x_test.fillna(medians).fillna(0)
-
-    model = LinearRegression()
-    model.fit(x_train, y_train)
-    predictions = model.predict(x_test)
-    return np.maximum(predictions, 0)
+def load_training_network(source, visible):
+    """Вся сеть для обучения моделей. Показывать из неё можно только отделения из visible."""
+    network = load_cached_network(source)
+    others = network.loc[~network["id"].isin(visible["id"])]
+    return pd.concat([others, visible], ignore_index=True) if len(others) else visible
 
 
-def fit_and_predict_heating_resource(
-    features,
-    target,
-    result,
-    train_indices,
-    test_indices,
-    min_train_months,
-):
-    heating_months = [11, 12, 1, 2, 3]
-
-    test_month = pd.Timestamp(result.loc[test_indices[0], "Месяц"])
-    test_is_heating = test_month.month in heating_months
-
-    train_month_numbers = result.loc[train_indices, "Месяц"].dt.month
-    same_season_mask = train_month_numbers.isin(heating_months)
-
-    if not test_is_heating:
-        same_season_mask = ~same_season_mask
-
-    seasonal_train_indices = np.asarray(train_indices)[
-        same_season_mask.to_numpy()
-    ]
-
-    # Для сезонной модели нужно несколько месяцев истории
-    # и достаточное количество наблюдений.
-    seasonal_month_count = (
-        result.loc[seasonal_train_indices, "Месяц"].nunique()
-        if len(seasonal_train_indices)
-        else 0
-    )
-
-    if seasonal_month_count >= min(3, min_train_months) and len(seasonal_train_indices) >= 10:
-        selected_train_indices = seasonal_train_indices
-    else:
-        # Если истории режима мало — используем прежнюю общую модель.
-        selected_train_indices = train_indices
-
-    return fit_and_predict_month(
-        features,
-        target,
-        selected_train_indices,
-        test_indices,
-    )
-
-
-@st.cache_data(ttl=MODEL_TTL_SECONDS, max_entries=16, show_spinner="Проводим помесячную временную проверку моделей...")
-def calculate_walk_forward_predictions(panel, resources, min_train_months):
-    result = panel.sort_values(["id", "Месяц"]).reset_index(drop=True).copy()
-    validation_rows = []
-
+@st.cache_data(ttl=MODEL_TTL_SECONDS, max_entries=16, show_spinner="Рассчитываем норму расхода...")
+def add_expected_usage(panel, network, resources):
+    result = panel.sort_values(["id", "Месяц"]).reset_index(drop=True)
     for name, config in resources.items():
-        usage_column = config["usage"]
-        target = pd.to_numeric(result[usage_column], errors="coerce")
-        observed = target.notna() & target.ge(0)
-        groups = list(result.loc[observed].groupby("Месяц", sort=True).groups.values())
-        predictions = np.full(len(result), np.nan, dtype=float)
-        if len(groups) > min_train_months:
-            use_heating_season = name in ("Тепло", "Газ")
-            features = build_feature_matrix(
-                result,
-                usage_column,
-                use_heating_season=use_heating_season,
-            )
-            ordered_indices = np.concatenate(groups)
-            month_boundaries = np.cumsum([len(group) for group in groups])
-            for month_index in range(min_train_months, len(groups)):
-                train_end = month_boundaries[month_index - 1]
-                if train_end < max(10, month_index):
-                    continue
-                test_indices = groups[month_index]
-                try:
-                    train_indices = ordered_indices[:train_end]
-
-                    if use_heating_season:
-                        predictions[test_indices] = fit_and_predict_heating_resource(
-                            features,
-                            target,
-                            result,
-                            train_indices,
-                            test_indices,
-                            min_train_months,
-                        )
-                    else:
-                        predictions[test_indices] = fit_and_predict_month(
-                            features,
-                            target,
-                            train_indices,
-                            test_indices,
-                        )
-                except (ValueError, np.linalg.LinAlgError):
-                    continue
-
-        prediction_column = f"{name} - прогноз"
-        result[prediction_column] = predictions
-
-        valid = target.notna() & np.isfinite(predictions) & target.ge(0)
-        if valid.any():
-            actual_values = target.loc[valid].to_numpy(dtype=float)
-            predicted_values = predictions[valid.to_numpy()]
-            errors = actual_values - predicted_values
-            denominator = np.abs(actual_values).sum()
-            wape = (
-                np.abs(errors).sum() / denominator * 100
-                if denominator > EPSILON
-                else np.nan
-            )
-            validation_rows.append({
-                "Ресурс": name,
-                "Проверено наблюдений": int(valid.sum()),
-                "Первый проверенный месяц": result.loc[valid, "Месяц"].min().strftime("%m.%Y"),
-                "Последний проверенный месяц": result.loc[valid, "Месяц"].max().strftime("%m.%Y"),
-                "MAE": float(np.mean(np.abs(errors))),
-                "RMSE": float(np.sqrt(np.mean(errors ** 2))),
-                "WAPE, %": float(wape) if np.isfinite(wape) else np.nan,
-            })
-        else:
-            validation_rows.append({
-                "Ресурс": name,
-                "Проверено наблюдений": 0,
-                "Первый проверенный месяц": "—",
-                "Последний проверенный месяц": "—",
-                "MAE": np.nan,
-                "RMSE": np.nan,
-                "WAPE, %": np.nan,
-            })
-
-    validation = pd.DataFrame(validation_rows)
-    return result, validation
+        norm = network[["id", "Месяц"]].assign(
+            **{f"{name} - прогноз": expected_usage(network, config["usage"])}
+        )
+        result = result.merge(norm, on=["id", "Месяц"], how="left", validate="one_to_one")
+    return result
 
 
 
@@ -905,6 +739,10 @@ if source == "synthetic" and not DATABASE_URL and not DATA_FILE.exists():
 requested_office = st.query_params.get("office")
 try:
     dataframe, resources, readings, skipped_dates = load_data(source, scope, requested_office)
+    if dataframe.empty or (scope[0] == "all" and requested_office is None):
+        training_network = dataframe
+    else:
+        training_network = load_training_network(source, dataframe)
 except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
     logging.exception("Dashboard could not load source %s", source)
     st.error("Не удалось загрузить показатели. Проверьте источник данных и обязательные колонки.")
@@ -965,7 +803,10 @@ with st.sidebar:
         help="Есть модель, которая предсказывает значение A без аномалии. Если измеренное значение превышает XA, то считаем это аномалией.",
     )
     st.caption("Чем выше X, тем меньше ложных срабатываний, но тем выше шанс пропустить реальные аномалии.")
-    st.caption(f"Минимальная история для обучения: {MIN_TRAIN_MONTHS} месяцев")
+    st.caption(
+        f"При истории меньше {LAG_MONTHS} месяцев прогноз строится без прошлого расхода. "
+        f"Дальше модель также учитывает расход {LAG_MONTHS} месяцев назад, если он известен и больше нуля."
+    )
     st.divider()
     scope_mask = pd.Series(True, index=dataframe.index)
     selected_ids = []
@@ -997,11 +838,7 @@ with st.sidebar:
 
 with st.spinner("Рассчитываем прогнозы и выявляем аномалии..."):
     try:
-        predicted_dataframe, validation_summary = calculate_walk_forward_predictions(
-            dataframe,
-            resources,
-            MIN_TRAIN_MONTHS,
-        )
+        predicted_dataframe = add_expected_usage(dataframe, training_network, resources)
         analyzed_dataframe = add_anomaly_flags(
             predicted_dataframe,
             resources,
@@ -1047,15 +884,8 @@ last_month = observed_months.max()
 def render_requested_forecast():
     if not st.checkbox("Показать прогноз расхода и затрат"):
         return
-    try:
-        # The model trains on the network, but the result is restricted to the visible offices.
-        network = (dataframe if scope[0] == "all" and requested_office is None
-                   else load_data(source, ("all", ""), None)[0])
-    except (OSError, ValueError, sqlite3.Error, SQLAlchemyError):
-        logging.exception("Dashboard could not load training data for %s", source)
-        st.error("Не удалось загрузить данные для прогноза.")
-        return
-    show_forecast(network, resources, filtered["id"])
+    # The model trains on the network, but the result is restricted to the visible offices.
+    show_forecast(training_network, resources, filtered["id"])
 
 
 if single_office is not None:
