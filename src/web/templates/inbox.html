@@ -15,6 +15,9 @@
 {% for title, items in groups.items() if items %}
 <section class="panel">
 {% if not show_completed %}<h2>{{ title }}</h2>{% endif %}
+{% if not show_completed and title == 'Просрочено' and items|selectattr('occurrence')|first is defined %}
+<p class="muted">Здесь до 50 просроченных исполнений каждой повторяющейся задачи. Все сроки можно посмотреть в журнале по ссылке на задачу.</p>
+{% endif %}
 <ul class="list-cards">
 {% for item in items %}
 <li{% if not show_completed %} data-reminder-key="{{ item.notification_key }}"{% endif %}>
@@ -38,6 +41,9 @@
     <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
     <input type="hidden" name="return_to" value="inbox">
     {% if item.occurrence %}<input type="hidden" name="occurrence_at" value="{{ item.occurrence }}">{% endif %}
+    {% if item.confirm_other %}
+    <label><span><input type="checkbox" required name="confirm_other" value="yes"> Работа назначена не мне. Подтверждаю, что выполнил её лично.</span></label>
+    {% endif %}
     <button>Отметить выполненной</button>
   </form>
   {% endif %}

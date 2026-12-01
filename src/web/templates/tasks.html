@@ -10,8 +10,8 @@
 {% elif task.id in can_complete %}
 <form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id, view=period.view, date=period.selected) }}">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
-{% if task.assignee is not none and task.assignee != g.identity.user_id %}
-<label><span><input type="checkbox" required name="confirm_other" value="yes"> Это чужая задача. Подтверждаю, что выполнил её лично.</span></label>
+{% if task.id in confirm_other %}
+<label><span><input type="checkbox" required name="confirm_other" value="yes"> Работа назначена не мне. Подтверждаю, что выполнил её лично.</span></label>
 {% endif %}
 <button>Отметить выполненной</button>
 </form>
@@ -51,7 +51,7 @@
 {% endif %}
 <section class="journal">
 <h2>Журнал</h2>
-{% if tasks|selectattr('unit')|first is defined %}
+{% if show_period %}
 {{ period_controls(office, period, 'postal.journal') }}
 {% endif %}
 {% for task in tasks %}
@@ -62,13 +62,16 @@
 <p>Назначено: {{ task.assigned_name or ('Служба эксплуатации' if task.device_id else 'Без исполнителя') }}</p>
 {% if task.unit %}
 <p>Интервал: {{ task.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[task.unit] }} · Первое исполнение: {{ task.first_at[8:10] }}.{{ task.first_at[5:7] }}.{{ task.first_at[:4] }} {{ task.first_at[11:] }} МСК</p>
+{% if task.device_id %}
+<p class="muted">Ближайший невыполненный срок и до 3 последних отметок.</p>
+{% endif %}
 {% set rows = occurrences.get(task.id, ()) %}
 {% if rows %}
 {% set has_pending = task.id in can_complete and rows|rejectattr('completed')|first is defined %}
 <form method="post" action="{{ url_for('postal.complete_entry', office_id=office, entry_id=task.id, view=period.view, date=period.selected) }}">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
-{% if has_pending and task.assignee is not none and task.assignee != g.identity.user_id %}
-<label><span><input type="checkbox" required name="confirm_other" value="yes"> Задача назначена другому сотруднику. Подтверждаю, что лично выполнил отмеченные работы.</span></label>
+{% if has_pending and task.id in confirm_other %}
+<label><span><input type="checkbox" required name="confirm_other" value="yes"> Работа назначена не мне. Подтверждаю, что лично выполнил отмеченные работы.</span></label>
 {% endif %}
 <div class="task-table-scroll">
 <table class="task-occurrences" aria-labelledby="task-heading-{{ task.id }}">
@@ -102,7 +105,12 @@
 {{ reopen_form(url_for('postal.reopen_entry', office_id=office, entry_id=task.id, view=period.view, date=period.selected), g.identity.csrf, occurrence.completed_at, occurrence.key, form_id='reopen-' ~ task.id ~ '-' ~ loop.index) }}
 {% endif %}
 {% endfor %}
-{% else %}<p class="muted">В выбранном периоде исполнений нет.</p>{% endif %}
+{% else %}
+<p class="muted">{{ "В журнале пока нет отметок и ближайших сроков." if task.device_id else "В выбранном периоде исполнений нет." }}</p>
+{% endif %}
+{% if task.device_id %}
+<p><a href="{{ url_for('postal.device_work_history', office_id=office, entry_id=task.id) }}">Посмотреть всю историю выполнения</a></p>
+{% endif %}
 {% else %}
 {% if task.first_at %}<p>Срок: {{ task.first_at[8:10] }}.{{ task.first_at[5:7] }}.{{ task.first_at[:4] }} {{ task.first_at[11:] }} МСК</p>{% endif %}
 {{ completion(task) }}

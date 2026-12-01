@@ -2,6 +2,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from itertools import islice
 
 from flask import g, render_template, request, url_for
 
@@ -9,7 +10,12 @@ from accounts.auth import get_db, validate_csrf
 from accounts.permissions import OFFICE_ROLES, visible_offices
 from models import AccessLevel as Role
 from tasks.schedule import MOSCOW, Schedule, date_key, now
-from tasks.task_views import TASK_QUERY, can_complete_task, can_reopen_task, read_schedule
+from tasks.task_views import (
+    TASK_QUERY, can_complete_task, can_reopen_task, needs_completion_confirmation, read_schedule,
+)
+
+
+MAX_OCCURRENCES_PER_GROUP = 50
 
 
 @dataclass(frozen=True)
@@ -25,6 +31,7 @@ class Reminder:
     completed_at: datetime | None = None
     completion_version: str = ""
     notification_key: str = ""
+    confirm_other: bool = False
 
 
 def task_is_relevant(task, actor):
@@ -37,12 +44,19 @@ def task_is_relevant(task, actor):
     return task["assignee"] is None and (actor["role"] in OFFICE_ROLES or task["created_by"] == actor["user_id"])
 
 
-def relevant_tasks(conn, office_ids, actor):
+def relevant_tasks(conn, office_ids, actor, *, include_history=False):
+    own_completions = {
+        row["task_id"] for row in conn.execute(
+            "SELECT DISTINCT task_id FROM task_occurrence_completions WHERE completed_by=?", (actor["user_id"],),
+        )
+    } if include_history else set()
     return [
         task for task in conn.execute(
             TASK_QUERY + " WHERE t.office IN (SELECT value FROM json_each(?))",
             (json.dumps(office_ids),),
-        ) if task_is_relevant(task, actor)
+        ) if task_is_relevant(task, actor) or (
+            include_history and (task["completed_by"] == actor["user_id"] or task["id"] in own_completions)
+        )
     ]
 
 
@@ -64,25 +78,22 @@ def task_reminders(conn, tasks, actor, current, tomorrow, horizon):
     for task in tasks:
         if task["unit"]:
             schedule = read_schedule(task)
-            # Show the earliest outstanding occurrence in each group. Completing
-            # that entry reveals the next, even for long-running hourly schedules.
             windows = ((schedule.first, current), (current, tomorrow), (tomorrow, horizon))
             dates = [
-                next(
-                    (due for due in schedule.between(start, end)
-                     if date_key(due) not in completed[task["id"]]),
-                    None,
-                )
+                due
                 for start, end in windows if start < end
+                for due in islice(
+                    (scheduled for scheduled in schedule.between(start, end)
+                     if date_key(scheduled) not in completed[task["id"]]),
+                    MAX_OCCURRENCES_PER_GROUP,
+                )
             ]
-            dates = [due for due in dates if due is not None]
         elif task["completed_by"] is None:
             dates = [datetime.fromisoformat(task["first_at"]) if task["first_at"] else None]
         else:
             continue
 
-        can_complete = (can_complete_task(task, actor)
-                        and task["assignee"] in (None, actor["user_id"]))
+        can_complete = can_complete_task(task, actor)
         for due in dates:
             if due is not None and due >= horizon:
                 continue
@@ -94,6 +105,7 @@ def task_reminders(conn, tasks, actor, current, tomorrow, horizon):
                 task["office"], task["title"] or task["description"], task_link(task, (due or current).date()), due,
                 task["device_name"] or "", task["id"] if can_complete else None,
                 occurrence, notification_key=key,
+                confirm_other=needs_completion_confirmation(task, actor),
             )
 
 
@@ -114,6 +126,8 @@ def completed_tasks(conn, tasks, current, actor):
         for task in tasks if task["unit"] is None and task["completed_by"] is not None
     )
     for task, due, name, finished, completed_by in entries:
+        if completed_by != actor["user_id"] and not task_is_relevant(task, actor):
+            continue
         deadline = datetime.fromisoformat(due) if due else None
         yield Reminder(
             task["office"], task["title"] or task["description"],
@@ -242,7 +256,7 @@ def inbox():
     show_completed = request.args.get("view") == "completed"
     if show_completed:
         offices = visible_offices()
-        tasks = relevant_tasks(conn, [office["office"] for office in offices], actor)
+        tasks = relevant_tasks(conn, [office["office"] for office in offices], actor, include_history=True)
         items = list(completed_tasks(conn, tasks, current, actor))
         if actor["role"] in OFFICE_ROLES:
             month_start = datetime.combine(current.date().replace(day=1), time.min)
