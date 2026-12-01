@@ -28,7 +28,6 @@ from database import DEFAULT_DATABASE_PATH, DEFAULT_METRICS_CSV
 
 st.set_page_config(
     page_title="Энергоэффективность ОПС",
-    page_icon="📊",
     layout="wide",
 )
 
@@ -60,7 +59,7 @@ def check_access():
 
 check_access()
 render_navigation(identity["csrf"], can_import=scope[0] in ("all", "region"))
-st.title("📊 Энергоэффективность отделений почтовой связи")
+st.title("Энергоэффективность отделений почтовой связи")
 st.caption("Мониторинг ресурсов, временная проверка прогнозов и выявление перерасхода")
 
 DATA_FILE = DEFAULT_METRICS_CSV
@@ -111,7 +110,7 @@ def discover_resources(dataframe):
 
 def to_numeric(series):
     values = series.astype(str).str.replace("\u00a0", "", regex=False).str.replace(" ", "", regex=False).str.replace(",", ".", regex=False)
-    values = values.replace({"nan": np.nan, "None": np.nan, "": np.nan})
+    values = values.mask(values.isin(("nan", "None", "")))
     return pd.to_numeric(values, errors="coerce")
 
 
@@ -1027,7 +1026,7 @@ if single_office is not None:
 
     if identity["role"] == AccessLevel.MANAGER:
         st.divider()
-        st.subheader("💡 Рекомендации по энергоэффективности")
+        st.subheader("Рекомендации по энергоэффективности")
 
         office_row = filtered.loc[filtered["Месяц"].eq(last_month)]
 
