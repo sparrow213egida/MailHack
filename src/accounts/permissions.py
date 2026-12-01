@@ -68,6 +68,8 @@ def home(form_error=None, error_section=None, values=None):
     actor = g.identity
     offices = visible_offices()
     filters = (*OFFICE_FILTERS, ("office", "Отделение", "office", "id"))
+    if actor["role"] == Role.BRANCH_EMPLOYEE:
+        filters = ()
     selected = {key: request.args[key] for key, _, _, _ in filters if request.args.get(key)}
     catalog_regions = (
         [row["name"] for row in get_db().execute("SELECT name FROM regions ORDER BY name")]

@@ -129,9 +129,13 @@ def protect_response(response):
     return response
 
 
-def validate_csrf():
+def csrf_matches() -> bool:
     supplied = request.form.get("csrf", "").encode()
-    if g.identity is None or not hmac.compare_digest(g.identity["csrf"].encode(), supplied):
+    return g.identity is not None and hmac.compare_digest(g.identity["csrf"].encode(), supplied)
+
+
+def validate_csrf():
+    if not csrf_matches():
         abort(403)
 
 
@@ -206,7 +210,8 @@ def login():
         if REGISTRATION_NOTICE in request.cookies:
             response.delete_cookie(REGISTRATION_NOTICE, path=url_for("auth.login"))
         return response
-    validate_csrf()
+    if not csrf_matches():
+        return form_page(False, "Форма входа устарела. Введите логин и пароль ещё раз.", 403)
     if not allow_attempt():
         return form_page(False, "Слишком много попыток. Попробуйте через пять минут.", 429)
     username = request.form.get("username", "").strip()
