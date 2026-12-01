@@ -1,4 +1,10 @@
 {% extends "base.html" %}
+{% macro office_search() %}
+<label hidden>Поиск по ID отделения
+<input type="search" data-office-search maxlength="64" placeholder="Например, OFF-0002" autocomplete="off">
+</label>
+<p class="muted" data-office-empty role="status" hidden>Отделения с таким ID не найдены.</p>
+{% endmacro %}
 {% block layout %}layout-workspace{% endblock %}
 {% block content %}
 <header class="page-intro">
@@ -14,16 +20,46 @@
 {% if can_view %}<p><a class="button button-primary" href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.office %} · {{ actor.office }}{% elif actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
 {% if actor.role == 4 %}<p><a class="button" href="{{ url_for('postal.catalog_settings') }}">Настраиваемые справочники</a></p>{% endif %}
 </header>
+{% if team is not none %}
+{% set report_role, reports, facility_staff = team %}
+<details class="team-directory">
+<summary>Иерархия сотрудников</summary>
+<h2>{{ {0: 'Сотрудники отделения', 1: 'Руководители отделений', 3: 'Региональные менеджеры'}[report_role] }}</h2>
+<ul class="list-cards">
+{% for person in reports %}
+<li><strong>{{ person.username }}</strong>
+<p class="item-meta">{% if report_role == 3 %}{{ person.assigned_region }}{% else %}№ {{ person.office }}{% endif %}</p>
+</li>
+{% else %}<li>Пока никого не назначили.</li>{% endfor %}
+</ul>
+<h2>Служба эксплуатации</h2>
+<ul class="list-cards">
+{% for login, assignments in facility_staff|groupby('username', case_sensitive=true) %}
+<li data-team-member><strong>{{ login }}</strong>
+<p class="item-meta" id="facility-assignments-{{ loop.index }}">
+{% for assignment in assignments %}<span data-team-office>№ {{ assignment.office }}{% if actor.role == 4 %} · {{ assignment.region }}{% endif %}</span>{% endfor %}
+</p>
+{% if assignments|length > 10 %}
+<button type="button" data-team-more aria-controls="facility-assignments-{{ loop.index }}" hidden>Показать ещё</button>
+{% endif %}
+</li>
+{% else %}<li>Служба эксплуатации пока не назначена.</li>{% endfor %}
+</ul>
+</details>
+{% endif %}
 <div class="workspace-grid">
 {% if offices or catalog_regions %}
 <details class="details-catalog" {% if selected %}open{% endif %}><summary>Отделения ({{ matching_offices|length }})</summary>
 <form method="get" action="{{ url_for('postal.choose_office') }}">
 <div class="filter-grid">
 {% for key, label, values in filters %}
+<div{% if key == 'office' %} data-office-picker{% endif %}>
+{% if key == 'office' %}{{ office_search() }}{% endif %}
 <label>{{ label }} <select name="{{ key }}">
 <option value="">Все</option>
 {% for value in values %}<option value="{{ value }}" {% if value == selected.get(key) %}selected{% endif %}>{{ labels.get(value, value) if key in ('territory', 'status') else value }}</option>{% endfor %}
 </select></label>
+</div>
 {% endfor %}
 </div>
 <button>Применить фильтры</button>
@@ -107,7 +143,9 @@
 <label>Логин <input name="username" required {% if error_section == 'access' %}autofocus{% endif %} value="{{ values.username | default('') }}" maxlength="64"></label>
 <label>Роль <select name="role" id="role-select">{% for role in delegates %}<option value="{{ role.value }}">{{ roles[role] }}</option>{% endfor %}<option value="revoke">Снять доступ</option></select></label>
 {% if not offices %}<p>В вашей зоне доступа пока нет отделений. Справочник заполняется из CSV при запуске приложения.</p>{% endif %}
-<label id="office-field">Отделение
+<div id="office-field" data-office-picker>
+{{ office_search() }}
+<label>Отделение
 <select name="office" id="office-select">
 <option value="">Выберите отделение</option>
 {% for region, items in offices|groupby('region') %}
@@ -116,9 +154,12 @@
 </optgroup>
 {% endfor %}
 </select></label>
+</div>
 <fieldset id="facility-field" class="facility-field" hidden disabled>
 <legend>Отделения службы эксплуатации</legend>
 <p class="muted">Выберите нужные отделения или весь регион. Выбранные отделения добавятся к уже назначенным.</p>
+{{ office_search() }}
+<div class="facility-region-list">
 {% for region, items in offices|groupby('region') %}
 <details class="facility-region"{% if loop.length == 1 %} open{% endif %}>
 <summary>{{ region }} · {{ items|length }}</summary>
@@ -130,6 +171,7 @@
 </div>
 </details>
 {% else %}<p>В вашей зоне доступа пока нет отделений.</p>{% endfor %}
+</div>
 </fieldset>
 {% if actor.role == 4 %}
 <label id="region-field">Регион
@@ -138,7 +180,6 @@
 {% for name in catalog_regions %}<option>{{ name }}</option>{% endfor %}
 </select></label>
 {% endif %}
-<script src="{{ url_for('static', filename='access-form.js') }}" defer></script>
 <button class="button-primary">Сохранить права</button>
 </form>
 </section>
@@ -146,4 +187,5 @@
 </aside>
 {% endif %}
 </div>
+<script src="{{ url_for('static', filename='access-form.js') }}" defer></script>
 {% endblock %}
