@@ -56,6 +56,38 @@ class AuthorizationTests(unittest.TestCase):
     def grant(self, actor, target, role, **scope):
         return self.post(actor, "/access", username=target, role=role, **scope)
 
+    def test_employee_cabinet_ignores_office_filters(self):
+        for url in ("/", "/?office=003&region=south&status=unknown"):
+            response = self.clients["employee"].get(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'href="/offices/OFF-0001"', response.data)
+            self.assertNotIn(b'class="filter-grid"', response.data)
+            self.assertNotIn(b'href="/offices/003"', response.data)
+        self.assertIn(b'class="filter-grid"', self.clients["regional"].get("/").data)
+
+    def test_login_after_reopening_with_or_without_session_cookie(self):
+        active_client = self.clients["employee"]
+        self.assertEqual(active_client.get("/login", follow_redirects=True).status_code, 200)
+
+        fresh_client = self.app.test_client()
+        form = fresh_client.get("/login")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', form.data)[1].decode()
+        data = {"username": "employee", "password": "ExamplePassword1!", "csrf": csrf}
+        self.assertEqual(fresh_client.post("/login", data=data).status_code, 303)
+
+    def test_stale_login_form_can_be_resubmitted_with_a_fresh_token(self):
+        original_form = self.app.test_client().get("/login")
+        old_csrf = re.search(rb'name="csrf" value="([^"]+)"', original_form.data)[1].decode()
+        reopened_client = self.app.test_client()
+        data = {"username": "employee", "password": "ExamplePassword1!", "csrf": old_csrf}
+
+        response = reopened_client.post("/login", data=data)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Форма входа устарела", response.get_data(as_text=True))
+        new_csrf = re.search(rb'name="csrf" value="([^"]+)"', response.data)[1].decode()
+        self.assertNotEqual(old_csrf, new_csrf)
+        self.assertEqual(reopened_client.post("/login", data={**data, "csrf": new_csrf}).status_code, 303)
+
     def test_monthly_import_parses_before_acquiring_write_lock(self):
         def parse_without_write_lock(content):
             with closing(connect(self.path)) as writer:

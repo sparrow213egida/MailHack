@@ -882,7 +882,7 @@ last_month = observed_months.max()
 
 
 def render_requested_forecast():
-    if not st.checkbox("Показать прогноз расхода и затрат"):
+    if not st.checkbox("Показать прогноз расхода и затрат", value=True):
         return
     # The model trains on the network, but the result is restricted to the visible offices.
     show_forecast(training_network, resources, filtered["id"])
@@ -1243,13 +1243,13 @@ else:
 st.subheader("Потенциальная экономия по отделениям")
 saving_columns = [f"{name} - потенциальная экономия, ₽" for name in resources]
 ranked["Итого потенциальная экономия, ₽"] = ranked[saving_columns].sum(axis=1, min_count=1)
-show_zero_savings = st.checkbox("Показывать отделения с нулевой экономией")
 savings_total = "Итого потенциальная экономия, ₽"
-savings_ranking = ranked[["id", "Регион", savings_total]].dropna(subset=[savings_total])
-if not show_zero_savings:
-    savings_ranking = savings_ranking.loc[savings_ranking[savings_total].ne(0)]
+savings_ranking = ranked.loc[ranked[savings_total].gt(0), ["id", "Регион", savings_total]]
 savings_ranking = savings_ranking.nlargest(20, savings_total).rename(columns={
     "id": "ID отделения",
     savings_total: "Потенциальная экономия, ₽",
 })
-show_dashboard_table(savings_ranking, use_container_width=True)
+if savings_ranking.empty:
+    st.success("За выбранный месяц потенциальной экономии не выявлено.")
+else:
+    show_dashboard_table(savings_ranking, use_container_width=True)
