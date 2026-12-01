@@ -1,9 +1,11 @@
+import csv
 import re
 import sys
 import unittest
-from io import BytesIO
+from io import BytesIO, StringIO
 
 from PIL import Image
+from openpyxl import load_workbook
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -330,6 +332,100 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(visitor_total(), 12)
         self.assertIn("15.02.2026", employee.get(url).get_data(as_text=True))
 
+    def test_configurable_catalog_and_monthly_office_data(self):
+        admin = self.clients["admin"]
+        employee = self.clients["employee"]
+        regional = self.clients["regional"]
+        office = "/offices/OFF-0001"
+        data_url = office + "/custom-data"
+        self.assertEqual(employee.get("/catalog").status_code, 403)
+
+        def add(kind, name, **fields):
+            self.assertEqual(self.post("admin", "/catalog", action="add", kind=kind, name=name, **fields), 303)
+            with closing(connect(self.path)) as conn:
+                return conn.execute("SELECT id FROM custom_catalog WHERE kind=? AND name=?", (kind, name)).fetchone()[0]
+
+        resource = add("resource", "Нефть", unit="л")
+        count = add("parameter", "Мухи", value_type="number")
+        text = add("parameter", "Комментарий", value_type="text")
+        day = add("parameter", "Дата осмотра", value_type="date")
+        flag = add("parameter", "Осмотр выполнен", value_type="boolean")
+        office_type = add("office_type", "Склад")
+        equipment = add("equipment_type", "Фильтр")
+        work_type = add("work_type", "Замена")
+        self.assertEqual(self.post(
+            "admin", "/catalog", action="add", kind="resource", name="НЕФТЬ", unit="л",
+        ), 409)
+        self.assertIn("Пользовательские параметры", admin.get("/catalog").get_data(as_text=True))
+
+        month = "2026-11"
+        page_url = data_url + "?month=" + month
+        self.assertIn("Не заполнено", employee.get(page_url).get_data(as_text=True))
+        self.assertEqual(employee.get("/offices/002/custom-data").status_code, 403)
+        self.assertEqual(self.post("regional", data_url, month=month, definition_id=resource, value="3"), 403)
+        self.assertEqual(self.post("employee", data_url, month=month, definition_id=resource, value="-1"), 400)
+        self.assertEqual(self.post("employee", data_url, month=month, definition_id=day, value="31.11.2026"), 400)
+        values = {resource: "2,50", count: "0", text: "Без замечаний", day: "29.11.2026", flag: "no"}
+        for definition_id, value in values.items():
+            self.assertEqual(self.post("employee", data_url, month=month, definition_id=definition_id, value=value), 303)
+        self.assertEqual(self.post("employee", data_url, month="12.2026", definition_id=count, **{
+            f"value_{count}": "5", f"value_{resource}": "999",
+        }), 303)
+        self.assertEqual(self.post(
+            "employee", data_url, month=month, definition_id=text, **{f"value_{text}": "=1+1"},
+        ), 303)
+        self.assertEqual(self.post("admin", "/catalog", action="archive", entry_id=resource), 303)
+        export_url = data_url + "/export/"
+        response = regional.get(export_url + "csv")
+        self.assertEqual(response.status_code, 200)
+        exported = list(csv.DictReader(StringIO(response.data.decode("utf-8-sig"))))
+        self.assertEqual({row["Месяц"] for row in exported}, {month, "2026-12"})
+        self.assertIn(("Нефть", "2.50"), [(row["Показатель"], row["Значение"]) for row in exported])
+        self.assertIn(("Мухи", "5"), [(row["Показатель"], row["Значение"]) for row in exported])
+        self.assertIn(("Мухи", "0"), [(row["Показатель"], row["Значение"]) for row in exported])
+        self.assertIn(("Комментарий", "'=1+1"), [(row["Показатель"], row["Значение"]) for row in exported])
+        xlsx = regional.get(export_url + "xlsx")
+        self.assertEqual(xlsx.status_code, 200)
+        workbook = load_workbook(BytesIO(xlsx.data))
+        try:
+            sheet = workbook["Дополнительные данные"]
+            data = list(sheet.iter_rows(min_row=2))
+            self.assertEqual({row[1].value for row in data}, {month, "2026-12"})
+            notes = next(row[-1] for row in data if row[3].value == "Комментарий")
+            self.assertEqual((notes.value, notes.data_type), ("=1+1", "s"))
+        finally:
+            workbook.close()
+        self.assertEqual(employee.get(export_url + "csv").data, response.data)
+        self.assertEqual(self.clients["other"].get(export_url + "csv").status_code, 403)
+        self.assertEqual(self.post("employee", data_url, month=month, definition_id=resource, value="8"), 409)
+        historical_page = regional.get(page_url).get_data(as_text=True)
+        for value in ("Нефть", "2.50", "=1+1", "29.11.2026", "Нет", "Показатель в архиве"):
+            self.assertIn(value, historical_page)
+        self.assertNotIn('name="definition_id"', historical_page)
+        self.assertNotIn("Нефть", employee.get(data_url + "?month=2026-12").get_data(as_text=True))
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT value FROM office_custom_values WHERE definition_id=? AND month=?", (count, month),
+            ).fetchone()[0], "0")
+
+        self.assertEqual(self.post(
+            "manager", office, address="Тестовая 1", area_m2="42", floors="1", opening_hours="9–18",
+            catalog_type_id=office_type,
+        ), 303)
+        self.assertIn("Склад", employee.get(office).get_data(as_text=True))
+        self.assertEqual(self.post("manager", office + "/devices", name="Ф-7", catalog_type_id=work_type), 400)
+        device = self.clients["manager"].post(office + "/devices", data={
+            "csrf": self.tokens["manager"], "name": "Ф-7", "catalog_type_id": equipment,
+        })
+        self.assertEqual(device.status_code, 303)
+        self.assertIn("Фильтр", employee.get(device.location).get_data(as_text=True))
+        self.assertEqual(self.post(
+            "manager", device.location + "/work", title="Поменять фильтр", first_at="2026-12-01T10:00",
+            work_type_id=work_type,
+        ), 303)
+        journal = self.clients["manager"].get(office + "/journal?date=2026-12-01").get_data(as_text=True)
+        self.assertIn("Вид работы · Замена", journal)
+
     def test_scopes_and_delegation(self):
         self.assertEqual(self.app.test_client().get("/internal/dashboard-access").status_code, 401)
         expected = {"admin": ("all", ""), "regional": ("region", "north"),
@@ -458,6 +554,53 @@ class AuthorizationTests(unittest.TestCase):
         with closing(connect(self.path)) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_schedules").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_occurrence_completions").fetchone()[0], 0)
+
+    def test_office_plan_accepts_images_or_one_private_pdf(self):
+        office = "/offices/OFF-0001"
+        url = office + "/plan"
+        manager = self.clients["manager"]
+        employee = self.clients["employee"]
+        image = Image.new("RGB", (8, 8), "white")
+        png = BytesIO()
+        pdf = BytesIO()
+        image.save(png, format="PNG")
+        image.save(pdf, format="PDF")
+        photo_bytes = png.getvalue()
+        pdf_bytes = pdf.getvalue()
+
+        self.assertEqual(self.post("employee", url, plan=(BytesIO(pdf_bytes), "floor.pdf")), 403)
+        self.assertEqual(self.post("manager", "/offices/002/plan", plan=(BytesIO(pdf_bytes), "floor.pdf")), 403)
+        result = manager.post(url, data={
+            "csrf": self.tokens["manager"], "plan": [
+                (BytesIO(photo_bytes), "first.png"), (BytesIO(photo_bytes), "second.png"),
+            ],
+        }, follow_redirects=True)
+        self.assertEqual(result.status_code, 200)
+        page = result.get_data(as_text=True)
+        self.assertIn("План отделения сохранён", page)
+        self.assertIn(url + "/1", page)
+        self.assertIn(url + "/2", page)
+        self.assertEqual(employee.get(url + "/2").mimetype, "image/jpeg")
+        self.assertEqual(self.clients["other"].get(url + "/2").status_code, 403)
+
+        mixed = manager.post(url, data={
+            "csrf": self.tokens["manager"], "plan": [
+                (BytesIO(photo_bytes), "floor.png"), (BytesIO(pdf_bytes), "floor.pdf"),
+            ],
+        })
+        self.assertEqual(mixed.status_code, 400)
+        self.assertEqual(self.post("manager", url, plan=(BytesIO(b"bad pdf"), "bad.pdf")), 400)
+        self.assertEqual(employee.get(url + "/2").status_code, 200)
+
+        self.assertEqual(self.post("manager", url, plan=(BytesIO(pdf_bytes), "floor.pdf")), 303)
+        download = employee.get(url + "/1")
+        self.assertEqual(download.mimetype, "application/pdf")
+        self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(download.data, pdf_bytes)
+        self.assertEqual(employee.get(url + "/2").status_code, 404)
+        self.assertEqual(self.post("admin", office + "/delete", confirm="yes"), 303)
+        with closing(connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM office_plan_files").fetchone()[0], 0)
 
     def test_office_card_and_private_photo(self):
         office = "/offices/OFF-0001"

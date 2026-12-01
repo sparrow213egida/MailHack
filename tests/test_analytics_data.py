@@ -16,6 +16,9 @@ class AnalyticsDataTests(unittest.TestCase):
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             init_db(conn)
+            conn.execute("ALTER TABLE office_cards DROP COLUMN catalog_type_id")
+            conn.execute("ALTER TABLE tasks DROP COLUMN work_type_id")
+            conn.execute("DROP TABLE office_custom_values")
             conn.execute("DROP TABLE office_tariffs")
             conn.execute("""CREATE TABLE office_tariffs (
                 office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
@@ -29,6 +32,7 @@ class AnalyticsDataTests(unittest.TestCase):
             conn.execute("DROP TABLE office_reporting_start")
             conn.execute("DROP TABLE device_tasks")
             conn.execute("DROP TABLE office_devices")
+            conn.execute("DROP TABLE custom_catalog")
             conn.execute("ALTER TABLE tasks DROP COLUMN completed_at")
             conn.execute("ALTER TABLE task_occurrence_completions DROP COLUMN completed_at")
             conn.execute("PRAGMA user_version = 8")
@@ -36,7 +40,7 @@ class AnalyticsDataTests(unittest.TestCase):
             init_db(conn)
             self.assertEqual(conn.execute("SELECT rate FROM office_tariffs").fetchone()["rate"], "9.25")
             conn.execute("INSERT INTO office_tariffs VALUES ('A', '2026-02-01', 'gas', NULL)")
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
 
     def test_original_csv_format(self):
         sample = (

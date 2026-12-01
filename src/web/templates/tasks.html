@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_catalog_select.html" import catalog_select %}
 {% from "task_period.html" import period_controls %}
 {% from "task_reopen.html" import reopen_form %}
 {% macro completion(task) %}
@@ -34,6 +35,7 @@
 <h2>Поставить задачу</h2>
 <form method="post" id="task-form">
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+{{ catalog_select('Вид работы', 'work_type_id', work_types) }}
 <label>Название <input name="title" maxlength="120"></label>
 <label>Описание <textarea name="description" required maxlength="2000"></textarea></label>
 <label>Исполнитель <select name="assignee"><option value="">Без исполнителя</option>{% for person in people %}<option value="{{ person.id }}">{{ person.username }}</option>{% endfor %}</select></label>
@@ -58,6 +60,7 @@
 <article id="task-{{ task.id }}">
 <h3 id="task-heading-{{ task.id }}">№ {{ task.id }}{% if task.title %} · {{ task.title }}{% elif task.unit %} · Повторяющаяся задача{% endif %}</h3>
 {% if task.device_id %}<p>Прибор: <a href="{{ url_for('postal.device_card', office_id=office, device_id=task.device_id) }}">{{ task.device_name }}</a></p>{% endif %}
+{% if task.work_type_name %}<p>Вид работы · {{ task.work_type_name }}</p>{% endif %}
 <p class="line-breaks">{{ task.description }}</p>
 <p>Назначено: {{ task.assigned_name or ('Служба эксплуатации' if task.device_id else 'Без исполнителя') }}</p>
 {% if task.unit %}

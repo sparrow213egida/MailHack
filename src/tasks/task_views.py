@@ -6,19 +6,21 @@ from flask import abort, g, redirect, render_template, request, url_for
 
 from accounts.auth import get_db, validate_csrf
 from accounts.permissions import require_office
+from catalog.configurable import catalog_choice, catalog_options
 from models import AccessLevel
 from tasks.schedule import FIRST_YEAR, LAST_YEAR, MOSCOW, UNITS, WEEKDAYS, Period, Schedule, date_key, now
 
 
 TASK_QUERY = """
     SELECT t.*, a.username AS assigned_name, c.username AS completed_name,
-           s.first_at, s.interval, s.unit, d.id AS device_id, d.name AS device_name
+           s.first_at, s.interval, s.unit, d.id AS device_id, d.name AS device_name, kind.name AS work_type_name
     FROM tasks t
     LEFT JOIN task_schedules s ON s.task_id=t.id
     LEFT JOIN users a ON a.id=t.assignee
     LEFT JOIN users c ON c.id=t.completed_by
     LEFT JOIN device_tasks dt ON dt.task_id=t.id
     LEFT JOIN office_devices d ON d.id=dt.device_id
+    LEFT JOIN custom_catalog kind ON kind.id=t.work_type_id
 """
 OFFICE_TASK_QUERY = TASK_QUERY + " WHERE t.office=?"
 DEVICE_EDITORS = (AccessLevel.MANAGER, AccessLevel.FACILITIES_SERVICE, AccessLevel.ADMINISTRATOR)
@@ -127,10 +129,12 @@ def create_task(conn, office_id, device_id=None):
     if device_id is not None and not first_at:
         abort(400, "Укажите срок работы.")
     due = parse_time(first_at) if first_at else now()
+    work_type_id = catalog_choice(conn, "work_type", request.form.get("work_type_id", ""))
     with conn:
         result = conn.execute(
-            "INSERT INTO tasks(office, title, description, assignee, created_by) VALUES (?, ?, ?, ?, ?)",
-            (office_id, title, description, assignee, g.identity["user_id"]),
+            """INSERT INTO tasks(office, title, description, assignee, created_by, work_type_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (office_id, title, description, assignee, g.identity["user_id"], work_type_id),
         )
         conn.execute("INSERT INTO task_schedules(task_id, first_at, interval, unit) VALUES (?, ?, ?, ?)",
                      (result.lastrowid, date_key(due), interval, unit))
@@ -185,6 +189,7 @@ def journal(office_id):
     return render_template(
         "tasks.html", tasks=tasks, office=office_id, people=people, can_create=can_create,
         period=period, units=UNITS, occurrences=task_occurrences(conn, office_id, period, tasks),
+        work_types=catalog_options(conn, "work_type") if can_create else (),
         can_complete={task["id"] for task in tasks if can_complete_task(task, g.identity)},
         can_reopen={task["id"] for task in tasks if can_reopen_task(task, g.identity, task["completed_by"])},
     )

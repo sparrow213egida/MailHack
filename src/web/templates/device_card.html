@@ -1,14 +1,16 @@
 {% extends "base.html" %}
+{% from "_catalog_select.html" import catalog_select %}
 {% block title %}{{ device.name }} · {{ office_id }}{% endblock %}
 {% block content %}
 <p class="eyebrow"><a href="{{ url_for('postal.office_devices', office_id=office_id) }}">Приборы отделения № {{ office_id }}</a></p>
 <header class="page-intro">
 <h1>{{ device.name }}</h1>
 </header>
-{% if device.inventory_number or device.location or device.parameters %}
+{% if device.inventory_number or device.location or device.parameters or device.catalog_type_name %}
 <section class="panel">
 <h2>Характеристики</h2>
 <dl class="facts">
+{% if device.catalog_type_name %}<dt>Вид оборудования</dt><dd>{{ device.catalog_type_name }}</dd>{% endif %}
 {% if device.inventory_number %}<dt>Инвентарный номер</dt><dd>{{ device.inventory_number }}</dd>{% endif %}
 {% if device.location %}<dt>Место установки</dt><dd>{{ device.location }}</dd>{% endif %}
 {% for name, value in device.parameters.items() %}
@@ -24,7 +26,7 @@
 {% for work in works %}
 <li>
   <a href="{{ url_for('postal.journal', office_id=office_id, date=work.first_at[:10], _anchor='task-' ~ work.id) }}"><strong>{{ work.title }}</strong></a>
-  <p class="item-meta">{{ work.assigned_name or 'Служба эксплуатации' }} · {{ work.first_at[8:10] }}.{{ work.first_at[5:7] }}.{{ work.first_at[:4] }} {{ work.first_at[11:] }} МСК{% if work.unit %} · интервал {{ work.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[work.unit] }}{% endif %}</p>
+  <p class="item-meta">{% if work.work_type_name %}{{ work.work_type_name }} · {% endif %}{{ work.assigned_name or 'Служба эксплуатации' }} · {{ work.first_at[8:10] }}.{{ work.first_at[5:7] }}.{{ work.first_at[:4] }} {{ work.first_at[11:] }} МСК{% if work.unit %} · интервал {{ work.interval }} {{ {'hours': 'ч.', 'days': 'дн.', 'weeks': 'нед.', 'months': 'мес.', 'years': 'г.'}[work.unit] }}{% endif %}</p>
 </li>
 {% endfor %}
 </ul>
@@ -35,6 +37,7 @@
 <h2>Запланировать работу</h2>
 <form method="post" action="{{ url_for('postal.add_device_work', office_id=office_id, device_id=device.id) }}">
   <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+  {{ catalog_select('Вид работы', 'work_type_id', work_types) }}
   <label>Название работы <input name="title" maxlength="120" required placeholder="Например, «Осмотреть счётчик»"></label>
   <label>Описание <textarea name="description" maxlength="2000" placeholder="Например, «Проверить пломбу и состояние корпуса»"></textarea></label>
   <label>Исполнитель

@@ -5,7 +5,7 @@ from flask import Blueprint, Response, abort, g, redirect, render_template, requ
 from accounts import permissions
 from accounts.access import dashboard_scope
 from analytics import analytics_import
-from catalog import attendance, catalog_admin, devices, office_cards
+from catalog import attendance, catalog_admin, configurable, devices, office_cards
 from catalog.office_filters import OFFICE_FILTERS
 from metering import meters, tariffs
 from tasks import reminders, task_views
@@ -26,10 +26,14 @@ ERROR_RETURN_VIEWS = {
     "postal.reopen_entry": ("journal", ("office_id",)),
     "postal.task_calendar": ("task_calendar", ("office_id",)),
     "postal.office_card": ("office_card", ("office_id",)),
+    "postal.save_office_plan": ("office_card", ("office_id",)),
     "postal.office_devices": ("office_devices", ("office_id",)),
     "postal.device_card": ("device_card", ("office_id", "device_id")),
     "postal.add_device_work": ("device_card", ("office_id", "device_id")),
     "postal.office_attendance": ("office_attendance", ("office_id",)),
+    "postal.office_custom_data": ("office_custom_data", ("office_id",)),
+    "postal.export_office_custom_data": ("office_custom_data", ("office_id",)),
+    "postal.catalog_settings": ("catalog_settings", ()),
     "postal.delete_office": ("office_card", ("office_id",)),
     "postal.office_tariffs": ("office_tariffs", ("office_id",)),
     "postal.resource_usage": ("resource_usage", ("office_id",)),
@@ -121,12 +125,17 @@ def office_dashboard(office_id: str) -> Response:
 
 api.add_url_rule("/offices/<office_id>", view_func=office_cards.office_card, methods=["GET", "POST", "PATCH"])
 api.add_url_rule("/offices/<office_id>/photos/<int:photo_id>", view_func=office_cards.office_photo)
+api.add_url_rule("/offices/<office_id>/plan", view_func=office_cards.save_office_plan, methods=["POST"])
+api.add_url_rule("/offices/<office_id>/plan/<int:position>", view_func=office_cards.office_plan_file)
 api.add_url_rule("/offices/<office_id>/devices", view_func=devices.office_devices, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/devices/<int:device_id>", view_func=devices.device_card, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/devices/<int:device_id>/work", view_func=devices.add_device_work, methods=["POST"])
 
 
 api.add_url_rule("/offices/<office_id>/attendance", view_func=attendance.office_attendance, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/custom-data", view_func=configurable.office_custom_data, methods=["GET", "POST"])
+api.add_url_rule("/offices/<office_id>/custom-data/export/<file_type>", view_func=configurable.export_office_custom_data)
+api.add_url_rule("/catalog", view_func=configurable.catalog_settings, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/tariffs", view_func=tariffs.office_tariffs, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage", view_func=meters.resource_usage, methods=["GET", "POST"])
 api.add_url_rule("/offices/<office_id>/usage/import", view_func=meters.import_meter_readings, methods=["POST"])

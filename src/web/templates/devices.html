@@ -12,6 +12,7 @@
 {% for device in devices %}
 <li>
   <a href="{{ url_for('postal.device_card', office_id=office_id, device_id=device.id) }}"><strong>{{ device.name }}</strong></a>
+  {% if device.catalog_type_name %}<p class="item-meta">{{ device.catalog_type_name }}</p>{% endif %}
   {% if device.inventory_number or device.location %}
   <p class="item-meta">{{ [device.inventory_number, device.location] | reject('equalto', '') | join(' · ') }}</p>
   {% endif %}

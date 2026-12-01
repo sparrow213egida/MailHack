@@ -21,7 +21,7 @@ auth = Blueprint("auth", __name__)
 REGISTRATION_NOTICE = "mailhack_registered"
 SESSION_SECONDS = 60 * 60
 DEFERRED_POSTAL_WRITES = {
-    "postal.import_monthly", "postal.import_meter_readings", "postal.office_card",
+    "postal.import_monthly", "postal.import_meter_readings", "postal.office_card", "postal.save_office_plan",
 }
 DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
