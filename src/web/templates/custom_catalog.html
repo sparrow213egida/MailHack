@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Настраиваемые справочники · MailHack{% endblock %}
+{% block content %}
+<header class="page-intro">
+  <h1>Настраиваемые справочники</h1>
+  <p>Дополнительные ресурсы и параметры появятся в разделе «Дополнительные данные» каждого отделения. Остальные записи появятся в выпадающих списках карточек и работ.</p>
+</header>
+<div class="stack">
+{% for kind, label in kinds.items() %}
+<section class="panel">
+  <h2>{{ label }}</h2>
+  {% if entries[kind] %}
+  <ul class="list-cards">
+  {% for entry in entries[kind] %}
+    <li>
+      <strong>{{ entry.name }}</strong>
+      {% if entry.unit %} · {{ entry.unit }}{% elif entry.value_type %} · {{ value_types[entry.value_type] }}{% endif %}
+      {% if not entry.active %} · В архиве{% endif %}
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+        <input type="hidden" name="entry_id" value="{{ entry.id }}">
+        <div class="actions">
+          <button name="action" value="{{ 'archive' if entry.active else 'restore' }}">{{ 'В архив' if entry.active else 'Вернуть из архива' }}</button>
+        </div>
+      </form>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <label>Название <input name="name" maxlength="120" required></label>
+    {% if kind == 'resource' %}
+    <label>Единица измерения <input name="unit" maxlength="32" placeholder="Например, л" required></label>
+    {% elif kind == 'parameter' %}
+    <label>Тип значения
+      <select name="value_type">
+        {% for value, type_label in value_types.items() %}<option value="{{ value }}">{{ type_label }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <div class="actions"><button class="button-primary" name="action" value="add">Добавить</button></div>
+  </form>
+</section>
+{% endfor %}
+</div>
+{% endblock %}

@@ -1,7 +1,9 @@
+{% from "_catalog_select.html" import catalog_select %}
 <input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
 <label>Название
   <input name="name" required maxlength="120" placeholder="Например, электросчётчик в щитовой" value="{{ device.name | default('') }}">
 </label>
+{{ catalog_select('Вид оборудования', 'catalog_type_id', equipment_types, device.catalog_type_id | default(none)) }}
 <div class="form-grid">
   <label>Инвентарный номер (если есть)
     <input name="inventory_number" maxlength="64" placeholder="С учётной наклейки, например ИНВ-0042" value="{{ device.inventory_number | default('') }}">

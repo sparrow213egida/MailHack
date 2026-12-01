@@ -6,6 +6,7 @@ from flask import abort, g, redirect, render_template, request, url_for
 from accounts.auth import get_db, validate_csrf
 from accounts.permissions import require_office
 from catalog.catalog_admin import require_confirmation
+from catalog.configurable import catalog_choice, catalog_options
 from tasks.schedule import LAST_YEAR, UNITS, now
 from tasks.task_views import DEVICE_EDITORS, OFFICE_TASK_QUERY, create_task, office_assignees, read_schedule
 
@@ -16,14 +17,16 @@ def can_edit_devices():
 
 def office_device(conn, office_id, device_id):
     device = conn.execute(
-        "SELECT * FROM office_devices WHERE office=? AND id=?", (office_id, device_id),
+        """SELECT d.*, entry.name AS catalog_type_name FROM office_devices d
+           LEFT JOIN custom_catalog entry ON entry.id=d.catalog_type_id WHERE d.office=? AND d.id=?""",
+        (office_id, device_id),
     ).fetchone()
     if device is None:
         abort(404)
     return dict(device) | {"parameters": json.loads(device["parameters"])}
 
 
-def device_fields():
+def device_fields(conn, current_type=None):
     name = request.form.get("name", "").strip()
     number = request.form.get("inventory_number", "").strip()
     location = request.form.get("location", "").strip()
@@ -42,7 +45,10 @@ def device_fields():
             abort(400, "Укажите уникальные параметры в формате «Название: значение», по одному на строку.")
         seen.add(key.casefold())
         parameters[key] = value
-    return name, number, location, json.dumps(parameters, ensure_ascii=False)
+    type_id = current_type
+    if "catalog_type_id" in request.form:
+        type_id = catalog_choice(conn, "equipment_type", request.form["catalog_type_id"], current_type)
+    return name, number, location, json.dumps(parameters, ensure_ascii=False), type_id
 
 
 def office_devices(office_id):
@@ -53,19 +59,22 @@ def office_devices(office_id):
         if not can_edit:
             abort(403)
         validate_csrf()
-        values = device_fields()
+        values = device_fields(conn)
         with conn:
             cursor = conn.execute(
-                """INSERT INTO office_devices(office, name, inventory_number, location, parameters)
-                   VALUES (?, ?, ?, ?, ?)""",
+                """INSERT INTO office_devices(office, name, inventory_number, location, parameters, catalog_type_id)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
                 (office_id, *values),
             )
         return redirect(url_for("postal.device_card", office_id=office_id, device_id=cursor.lastrowid), code=303)
     devices = conn.execute(
-        "SELECT id, name, inventory_number, location FROM office_devices WHERE office=? ORDER BY name, id",
+        """SELECT d.id, d.name, d.inventory_number, d.location, entry.name AS catalog_type_name
+           FROM office_devices d LEFT JOIN custom_catalog entry ON entry.id=d.catalog_type_id
+           WHERE d.office=? ORDER BY d.name, d.id""",
         (office_id,),
     ).fetchall()
-    return render_template("devices.html", office_id=office_id, devices=devices, can_edit=can_edit)
+    return render_template("devices.html", office_id=office_id, devices=devices, can_edit=can_edit,
+                           equipment_types=catalog_options(conn, "equipment_type") if can_edit else ())
 
 
 def device_card(office_id, device_id):
@@ -77,10 +86,10 @@ def device_card(office_id, device_id):
         if not can_edit:
             abort(403)
         validate_csrf()
-        values = device_fields()
+        values = device_fields(conn, device["catalog_type_id"])
         with conn:
             conn.execute(
-                """UPDATE office_devices SET name=?, inventory_number=?, location=?, parameters=?
+                """UPDATE office_devices SET name=?, inventory_number=?, location=?, parameters=?, catalog_type_id=?
                    WHERE office=? AND id=?""",
                 (*values, office_id, device_id),
             )
@@ -96,6 +105,8 @@ def device_card(office_id, device_id):
     return render_template(
         "device_card.html", office_id=office_id, device=device, works=works, can_edit=can_edit,
         people=office_assignees(conn, office_id) if can_edit else (), units=UNITS,
+        equipment_types=catalog_options(conn, "equipment_type", device["catalog_type_id"]) if can_edit else (),
+        work_types=catalog_options(conn, "work_type") if can_edit else (),
     )
 
 

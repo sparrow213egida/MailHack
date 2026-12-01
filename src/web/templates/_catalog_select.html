@@ -1,0 +1,12 @@
+{% macro catalog_select(label, field, options, selected=none) %}
+{% if options %}
+<label>{{ label }}
+  <select name="{{ field }}">
+    <option value="">Не указано</option>
+    {% for option in options %}
+    <option value="{{ option.id }}"{% if option.id == selected %} selected{% endif %}>{{ option.name }}{% if not option.active %} (в архиве){% endif %}</option>
+    {% endfor %}
+  </select>
+</label>
+{% endif %}
+{% endmacro %}

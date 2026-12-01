@@ -6,6 +6,7 @@ from zipfile import BadZipFile, ZipFile
 from defusedxml.common import DefusedXmlException
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils.exceptions import InvalidFileException
 
 
@@ -55,13 +56,20 @@ def mapped_rows(rows, fields):
         yield number, {field: values[i] if i < len(values) else None for i, field in enumerate(header)}
 
 
-def export_file(file_type, fields, rows):
+def export_file(file_type, fields, rows, *, sheet_name="Показания", strings_as_text=False):
     if file_type == "xlsx":
         book = Workbook(write_only=True)
-        sheet = book.create_sheet("Показания")
+        sheet = book.create_sheet(sheet_name)
         sheet.append(fields)
         for row in rows:
-            sheet.append(row)
+            if strings_as_text:
+                cells = [WriteOnlyCell(sheet, value) for value in row]
+                for cell in cells:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"
+                sheet.append(cells)
+            else:
+                sheet.append(row)
         output = BytesIO()
         book.save(output)
         return output.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

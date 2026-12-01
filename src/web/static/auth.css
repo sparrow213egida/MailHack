@@ -49,6 +49,12 @@ a:hover { color: #ffacac; }
   background: var(--accent);
 }
 .form-error { color: var(--accent-text); overflow-wrap: anywhere; }
+#custom-month-status:empty { display: none; }
+.actions.custom-data-toolbar { align-items: flex-end; }
+.custom-data-toolbar > label { flex: 0 1 11rem; }
+.custom-data-toolbar input[aria-invalid="true"] { border-color: var(--accent-text); }
+.custom-data-toolbar :is(input, .button) { min-height: 2.75rem; }
+.custom-data-save { margin-block-start: .5rem; }
 .import-panel > summary.button { margin-block: .65rem; }
 .import-panel:target { scroll-margin-top: 4.5rem; }
 .facility-field { display: grid; gap: .55rem; margin: 0; padding: .7rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }

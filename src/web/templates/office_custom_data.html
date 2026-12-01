@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Дополнительные данные · {{ office_id }}{% endblock %}
+{% block content %}
+<p class="eyebrow"><a href="{{ url_for('postal.office_card', office_id=office_id) }}">Карточка отделения</a></p>
+<header class="page-intro">
+  <h1>Дополнительные данные · {{ office_id }}</h1>
+  <p>Запишите итог за календарный месяц. Ноль и ответ «Нет» считаются заполненными значениями.</p>
+  {% if g.identity.role == 4 %}
+  <a class="button" href="{{ url_for('postal.catalog_settings') }}">Открыть настраиваемые справочники</a>
+  {% endif %}
+</header>
+<form id="office-custom-data" method="post" action="{{ url_for('postal.office_custom_data', office_id=office_id) }}" novalidate>
+<input type="hidden" name="csrf" value="{{ g.identity.csrf }}">
+<div class="actions custom-data-toolbar">
+  <label>Месяц и год
+    <input name="month" inputmode="numeric" data-date-mask="month" maxlength="7"
+           pattern="(0[1-9]|1[0-2])[.](?!0000)[0-9]{4}" placeholder="ММ.ГГГГ"
+           value="{{ month[5:7] }}.{{ month[:4] }}" required>
+  </label>
+  {% for file_type, label in [('csv', 'Выгрузить CSV'), ('xlsx', 'Выгрузить Excel')] %}
+  <a class="button" href="{{ url_for('postal.export_office_custom_data', office_id=office_id, file_type=file_type) }}">{{ label }}</a>
+  {% endfor %}
+</div>
+<p class="muted" id="custom-month-status" role="status"></p>
+<div id="custom-data-fields" data-month="{{ month }}">
+{% for kind, label in [('resource', 'Дополнительные ресурсы'), ('parameter', 'Пользовательские параметры')] %}
+<section class="journal">
+  <h2>{{ label }}</h2>
+  {% for field in fields if field.kind == kind %}
+  <article id="indicator-{{ field.id }}">
+    <h3>{{ field.name }}{% if field.unit %} · {{ field.unit }}{% endif %}</h3>
+    {% set current = field.value %}
+    {% if field.value_type == 'date' and current is not none %}
+      {% set current = current[8:10] ~ '.' ~ current[5:7] ~ '.' ~ current[:4] %}
+    {% endif %}
+    {% if saved == field.id and field.value is not none %}<p role="status">Значение за {{ month }} сохранено.</p>{% endif %}
+    {% if invalid_id == field.id %}<p role="alert" class="form-error">{{ error }}</p>{% endif %}
+    {% if not field.active %}<p class="muted">Показатель в архиве.</p>{% endif %}
+    {% if field.value is none %}<p class="muted">Не заполнено</p>{% endif %}
+    {% if can_edit and field.active %}
+      {% set entered = attempted if field.id == invalid_id else (current if current is not none else '') %}
+        <label>{{ value_types[field.value_type] }}
+          {% if field.value_type == 'boolean' %}
+          <select name="value_{{ field.id }}">
+            <option value="">Выберите ответ</option>
+            <option value="yes"{% if entered == 'yes' %} selected{% endif %}>Да</option>
+            <option value="no"{% if entered == 'no' %} selected{% endif %}>Нет</option>
+          </select>
+          {% elif field.value_type == 'date' %}
+          <input name="value_{{ field.id }}" type="text" inputmode="numeric" data-date-mask="date" maxlength="10"
+                 pattern="[0-9]{2}[.][0-9]{2}[.][0-9]{4}" placeholder="ДД.ММ.ГГГГ" value="{{ entered }}">
+          {% elif field.value_type == 'number' %}
+          <input name="value_{{ field.id }}" inputmode="decimal" maxlength="26" value="{{ entered }}">
+          {% else %}
+          <textarea name="value_{{ field.id }}" maxlength="500">{{ entered }}</textarea>
+          {% endif %}
+        </label>
+        <div class="actions custom-data-save">
+          <button type="submit" class="button-primary" name="definition_id" value="{{ field.id }}">Сохранить</button>
+        </div>
+    {% elif current is not none %}
+    <p class="line-breaks">{{ ('Да' if current == 'yes' else 'Нет') if field.value_type == 'boolean' else current }}</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="muted">Показатели появятся здесь после добавления в справочники администратором.</p>
+  {% endfor %}
+</section>
+{% endfor %}
+</div>
+</form>
+<script src="{{ url_for('static', filename='custom-data.js') }}" defer></script>
+{% endblock %}

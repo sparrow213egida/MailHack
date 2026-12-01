@@ -1,17 +1,27 @@
-const dateMaskSizes = { date: 8, minutes: 12, seconds: 14 };
+const dateMaskSizes = { month: 6, date: 8, minutes: 12, seconds: 14 };
 const dateSeparators = { 2: ".", 4: ".", 8: " ", 10: ":", 12: ":" };
 
-for (const field of document.querySelectorAll("[data-date-mask]")) {
-    const maxDigits = dateMaskSizes[field.dataset.dateMask];
-    field.addEventListener("paste", event => {
+document.addEventListener("paste", event => {
+    const field = event.target;
+    const maxDigits = dateMaskSizes[field.dataset?.dateMask];
+    if (maxDigits) {
         const pasted = event.clipboardData.getData("text");
         if (pasted.replace(/[^0-9]/g, "").length > maxDigits) {
             event.preventDefault();
-            field.setCustomValidity("Проверьте дату. Год должен содержать четыре цифры.");
+            field.setCustomValidity(field.dataset.dateMask === "month"
+                ? "Укажите месяц в формате ММ.ГГГГ."
+                : "Проверьте дату. Год должен содержать четыре цифры.");
             field.reportValidity();
         }
-    });
-    field.addEventListener("input", () => {
+    }
+});
+
+document.addEventListener("input", event => {
+    const field = event.target;
+    const maxDigits = dateMaskSizes[field.dataset?.dateMask];
+    if (maxDigits) {
+        const isMonth = field.dataset.dateMask === "month";
+        const separators = isMonth ? {2: "."} : dateSeparators;
         field.setCustomValidity("");
         const cursor = field.selectionStart;
         const digitsBeforeCursor = field.value.slice(0, cursor).replace(/[^0-9]/g, "").length;
@@ -19,12 +29,16 @@ for (const field of document.querySelectorAll("[data-date-mask]")) {
         let formatted = "";
         let newCursor = 0;
         for (let index = 0; index < digits.length; index++) {
-            formatted += (dateSeparators[index] || "") + digits[index];
+            formatted += (separators[index] || "") + digits[index];
             if (index < digitsBeforeCursor) newCursor = formatted.length;
+        }
+        if (isMonth && digits.length === 2 && !event.inputType?.startsWith("delete")) {
+            formatted += ".";
+            if (digitsBeforeCursor >= 2) newCursor = formatted.length;
         }
         if (field.value !== formatted) {
             field.value = formatted;
             field.setSelectionRange(newCursor, newCursor);
         }
-    });
-}
+    }
+});

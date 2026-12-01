@@ -91,6 +91,13 @@ def init_db(conn: sqlite3.Connection) -> None:
                 content BLOB NOT NULL
             );
             CREATE INDEX IF NOT EXISTS office_photos_office ON office_photos(office);
+            CREATE TABLE IF NOT EXISTS office_plan_files (
+                office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                mime TEXT NOT NULL CHECK(mime IN ('application/pdf','image/jpeg')),
+                content BLOB NOT NULL,
+                PRIMARY KEY (office, position)
+            );
             {TASKS_SCHEMA};
             {TASKS_INDEX};
             CREATE TABLE IF NOT EXISTS meter_readings (
@@ -240,6 +247,35 @@ def init_db(conn: sqlite3.Connection) -> None:
             """)
             conn.execute("CREATE INDEX task_reminder_seen_office ON task_reminder_seen(office)")
             conn.execute("PRAGMA user_version = 11")
+        if version < 12:
+            conn.execute("""
+                CREATE TABLE custom_catalog (
+                    id INTEGER PRIMARY KEY,
+                    kind TEXT NOT NULL CHECK(kind IN ('office_type','equipment_type','work_type','resource','parameter')),
+                    name TEXT NOT NULL,
+                    name_key TEXT NOT NULL,
+                    value_type TEXT CHECK(value_type IN ('text','number','date','boolean')),
+                    unit TEXT NOT NULL DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+                    CHECK((kind='resource' AND value_type IS 'number' AND unit <> '')
+                          OR (kind='parameter' AND value_type IS NOT NULL AND unit='')
+                          OR (kind IN ('office_type','equipment_type','work_type') AND value_type IS NULL AND unit='')),
+                    UNIQUE(kind, name_key)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE office_custom_values (
+                    office TEXT NOT NULL REFERENCES access_offices(office) ON DELETE CASCADE,
+                    definition_id INTEGER NOT NULL REFERENCES custom_catalog(id),
+                    month TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    PRIMARY KEY(office, definition_id, month)
+                )
+            """)
+            conn.execute("ALTER TABLE office_cards ADD COLUMN catalog_type_id INTEGER REFERENCES custom_catalog(id)")
+            conn.execute("ALTER TABLE office_devices ADD COLUMN catalog_type_id INTEGER REFERENCES custom_catalog(id)")
+            conn.execute("ALTER TABLE tasks ADD COLUMN work_type_id INTEGER REFERENCES custom_catalog(id)")
+            conn.execute("PRAGMA user_version = 12")
 
 
 def migrate_task_assignee(conn: sqlite3.Connection) -> None:

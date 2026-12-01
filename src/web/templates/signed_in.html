@@ -12,6 +12,7 @@
 </section>
 {% endif %}
 {% if can_view %}<p><a class="button button-primary" href="{{ url_for('postal.network_dashboard') }}">Статистика{% if actor.office %} · {{ actor.office }}{% elif actor.region %} · {{ actor.region }}{% endif %}</a></p>{% endif %}
+{% if actor.role == 4 %}<p><a class="button" href="{{ url_for('postal.catalog_settings') }}">Настраиваемые справочники</a></p>{% endif %}
 </header>
 <div class="workspace-grid">
 {% if offices or catalog_regions %}
@@ -36,6 +37,7 @@
 <a href="{{ url_for('postal.resource_usage', office_id=item.office) }}">Показания</a>
 <a href="{{ url_for('postal.journal', office_id=item.office) }}">Задачи</a>
 <a href="{{ url_for('postal.task_calendar', office_id=item.office) }}">Календарь</a>
+<a href="{{ url_for('postal.office_custom_data', office_id=item.office) }}">Дополнительные данные</a>
 {% if can_view %}<a href="{{ url_for('postal.office_dashboard', office_id=item.office) }}">Статистика</a>{% endif %}
 </nav></li>{% else %}<li>Отделений по этим фильтрам нет.</li>{% endfor %}</ul></details>
 {% endif %}
