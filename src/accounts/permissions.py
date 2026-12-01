@@ -39,6 +39,31 @@ def require_office(office):
         abort(403)
 
 
+def reporting_staff(conn, actor):
+    scopes = {
+        Role.ADMINISTRATOR: (Role.REGIONAL_MANAGER, "", ()),
+        Role.REGIONAL_MANAGER: (Role.MANAGER, " AND o.region = ?", (actor["region"],)),
+        Role.MANAGER: (Role.BRANCH_EMPLOYEE, " AND o.office = ?", (actor["office"],)),
+    }
+    scope = scopes.get(actor["role"])
+    if scope is None:
+        return None
+    report_role, predicate, parameters = scope
+    staff = conn.execute(
+        """SELECT u.username, g.role, g.region AS assigned_region, o.office, o.region
+           FROM access_grants g
+           JOIN users u ON u.id = g.user_id
+           LEFT JOIN facility_offices f ON f.user_id = g.user_id AND g.role = ?
+           LEFT JOIN access_offices o ON o.office = COALESCE(f.office, g.office)
+           WHERE (g.role = ? OR (g.role = ? AND o.office IS NOT NULL))"""
+        + predicate + " ORDER BY u.username COLLATE NOCASE, o.region, o.office",
+        (Role.FACILITIES_SERVICE, report_role, Role.FACILITIES_SERVICE, *parameters),
+    ).fetchall()
+    return report_role, [row for row in staff if row["role"] == report_role], [
+        row for row in staff if row["role"] == Role.FACILITIES_SERVICE
+    ]
+
+
 def home(form_error=None, error_section=None, values=None):
     actor = g.identity
     offices = visible_offices()
@@ -63,7 +88,7 @@ def home(form_error=None, error_section=None, values=None):
         filters=options, selected=selected, labels=LABELS, roles=ROLE_NAMES,
         form_error=form_error, error_section=error_section, values=values or {},
         office_id_pattern=OFFICE_ID_PATTERN, office_id_help=OFFICE_ID_HELP,
-        catalog_regions=catalog_regions,
+        catalog_regions=catalog_regions, team=reporting_staff(get_db(), actor),
         delegates=DELEGATES.get(actor["role"], ()), can_view=bool(dashboard_scope(actor)),
     )
 
