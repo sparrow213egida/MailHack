@@ -38,6 +38,16 @@ a:hover { color: #ffacac; }
   padding-inline: clamp(1rem, 4vw, 2.5rem);
 }
 .site-actions { margin-left: auto; }
+.task-notification-link { position: relative; }
+.task-notification-dot {
+  position: absolute;
+  inset: -.32rem -.32rem auto auto;
+  width: .72rem;
+  height: .72rem;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+}
 .form-error { color: var(--accent-text); overflow-wrap: anywhere; }
 .import-panel > summary.button { margin-block: .65rem; }
 .import-panel:target { scroll-margin-top: 4.5rem; }

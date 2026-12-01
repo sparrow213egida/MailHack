@@ -24,12 +24,19 @@ class AnalyticsDataTests(unittest.TestCase):
             )""")
             conn.execute("INSERT INTO access_offices VALUES ('A', 'north')")
             conn.execute("INSERT INTO office_tariffs VALUES ('A', '2026-01-01', 'gas', '9.25')")
+            conn.execute("DROP TABLE task_reminder_seen")
+            conn.execute("DROP TRIGGER start_office_reporting")
+            conn.execute("DROP TABLE office_reporting_start")
+            conn.execute("DROP TABLE device_tasks")
+            conn.execute("DROP TABLE office_devices")
+            conn.execute("ALTER TABLE tasks DROP COLUMN completed_at")
+            conn.execute("ALTER TABLE task_occurrence_completions DROP COLUMN completed_at")
             conn.execute("PRAGMA user_version = 8")
             conn.commit()
             init_db(conn)
             self.assertEqual(conn.execute("SELECT rate FROM office_tariffs").fetchone()["rate"], "9.25")
             conn.execute("INSERT INTO office_tariffs VALUES ('A', '2026-02-01', 'gas', NULL)")
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
 
     def test_original_csv_format(self):
         sample = (

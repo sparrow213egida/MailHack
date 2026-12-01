@@ -21,6 +21,7 @@
 <a class="calendar-entry" href="{{ url_for('postal.journal', office_id=office, view=period.view, date=day, _anchor='task-' ~ task.id) }}">
 <span class="muted">{{ occurrence.due.strftime('%H:%M') }} · № {{ task.id }}</span>
 <span>{{ task.title or task.description }}</span>
+{% if task.device_name %}<span class="muted">{{ task.device_name }}</span>{% endif %}
 {% if occurrence.completed %}<span class="task-completed">✓ {{ occurrence.completed }}</span>{% else %}<span class="muted">Не выполнено</span>{% endif %}
 </a>
 {% endfor %}
