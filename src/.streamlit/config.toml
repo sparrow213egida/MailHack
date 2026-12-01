@@ -1,0 +1,16 @@
+[theme]
+base = "light"
+backgroundColor = "#f4f7fb"
+secondaryBackgroundColor = "#edf3fa"
+textColor = "#18283e"
+primaryColor = "#1858b5"
+linkColor = "#164b97"
+borderColor = "#879cb6"
+showWidgetBorder = true
+redColor = "#1858b5"
+redBackgroundColor = "#eaf3ff"
+redTextColor = "#164b97"
+chartCategoricalColors = [
+    "#1858b5", "#218172", "#7754a5", "#9d691c", "#476e9c",
+    "#38673a", "#62748b", "#1693a1", "#8770b8", "#5779b8",
+]

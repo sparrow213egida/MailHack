@@ -12,19 +12,23 @@ NAVIGATION_CSS = """
     justify-content: center;
     min-height: 2.5rem;
     padding: .4rem .75rem;
-    border: 1px solid #56514a;
+    border: 1px solid #879cb6;
     border-radius: .5rem;
-    background: #2d2b27;
-    color: #f6f5f2;
+    background: #edf3fa;
+    color: #18283e;
     font: inherit;
     font-weight: 600;
     text-decoration: none;
     cursor: pointer;
 }
-.mailhack-dashboard-link:visited { color: #f6f5f2; }
+.mailhack-dashboard-link:visited { color: #18283e; }
 .mailhack-dashboard-link:hover, .mailhack-dashboard-logout button:hover {
-    color: #fff;
-    border-color: #ff7474;
+    color: #18283e;
+    border-color: #164b97;
+}
+.mailhack-dashboard-link:focus-visible, .mailhack-dashboard-logout button:focus-visible {
+    outline: 2px solid #1858b5;
+    outline-offset: 3px;
 }
 .mailhack-dashboard-links { display: grid; gap: .55rem; }
 [data-testid="stSidebar"]:has(.mailhack-dashboard-links) [data-testid="stSidebarHeader"] {
